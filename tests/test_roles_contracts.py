@@ -410,7 +410,7 @@ class RolesMigrationTests(unittest.TestCase):
         import sqlite3
         with tempfile.TemporaryDirectory() as path:
             database = Path(path) / "roles.db"
-            self.alembic(database, "upgrade", "20261129_40")
+            self.alembic(database, "upgrade", "20261129_41")
             with sqlite3.connect(database) as conn:
                 def insert(table, **values):
                     for _, name, kind, notnull, default, pk in conn.execute(f"PRAGMA table_info({table})"):
@@ -447,7 +447,7 @@ class RolesMigrationTests(unittest.TestCase):
                     "SELECT r.system_key FROM invitation_roles ir JOIN tahfiz_roles r ON r.id = ir.tahfiz_role_id"
                 ).fetchall()
                 self.assertEqual(invitation, [("sheikh",)])
-            self.alembic(database, "downgrade", "20261129_40")
+            self.alembic(database, "downgrade", "20261129_41")
             with sqlite3.connect(database) as conn:
                 tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 self.assertFalse({"tahfiz_roles", "membership_roles", "invitation_roles"} & tables)

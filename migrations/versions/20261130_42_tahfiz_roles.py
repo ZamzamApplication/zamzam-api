@@ -10,8 +10,8 @@ from datetime import datetime, timezone
 from alembic import op
 import sqlalchemy as sa
 
-revision = "20261130_41"
-down_revision = "20261129_40"
+revision = "20261130_42"
+down_revision = "20261129_41"
 branch_labels = None
 depends_on = None
 
