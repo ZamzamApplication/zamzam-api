@@ -98,7 +98,7 @@ class FinanceContractTests(unittest.TestCase):
         ):
             self.assertIn(route, source)
         self.assertGreaterEqual(source.count("Expense.tahfiz_id == context.tahfiz_id"), 4)
-        self.assertEqual(source.count('Depends(require_permission("finance.manage"))'), 3)
+        self.assertEqual(source.count('Depends(require_permission("finance.manage"))'), 4)
         self.assertEqual(source.count('Depends(require_permission("finance.view"))'), 4)
         for action in ("finance.expense_created", "finance.expense_updated", "finance.expense_deleted"):
             self.assertIn(action, source)
