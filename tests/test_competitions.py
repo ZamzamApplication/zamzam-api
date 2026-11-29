@@ -450,3 +450,30 @@ class WhatSendMediaUrlTests(unittest.TestCase):
         # Bare host saved as the send URL, full groups URL saved separately (production shape).
         self.assertEqual(whatsend_media_url(host, f"{host}/api/groups"), f"{host}/api/send/media")
         self.assertEqual(whatsend_media_url(f"{host}/", ""), f"{host}/api/send/media")
+
+
+class WhatSendImageSendTests(unittest.IsolatedAsyncioTestCase):
+    async def test_every_image_send_carries_an_idempotency_key(self):
+        from app import integrations
+        tahfiz = Tahfiz(id=1, name="One", whatsend_enabled=True)
+        sent = []
+
+        class Client:
+            def __init__(self, **_): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_): pass
+            async def post(self, url, headers, data, files):
+                sent.append((url, headers))
+                return mock.Mock(raise_for_status=lambda: None)
+
+        with mock.patch.object(integrations, "tenant_whatsend_config", return_value=("https://w.example/api/send", "", "k")), \
+             mock.patch.object(integrations, "validate_whatsend_url", new=mock.AsyncMock()), \
+             mock.patch.object(integrations.httpx, "AsyncClient", Client):
+            await integrations.send_whatsend_group_image(tahfiz, "g", b"x", "a.jpg")
+            await integrations.send_whatsend_group_image(tahfiz, "g", b"x", "a.jpg")
+            await integrations.send_whatsend_group_image(tahfiz, "g", b"x", "a.jpg", idempotency_key="daily-1")
+        keys = [headers["Idempotency-Key"] for _, headers in sent]
+        self.assertEqual(sent[0][0], "https://w.example/api/send/media")
+        self.assertTrue(all(key.isascii() and key.isprintable() and 0 < len(key) <= 128 for key in keys))
+        self.assertNotEqual(keys[0], keys[1])
+        self.assertEqual(keys[2], "daily-1")

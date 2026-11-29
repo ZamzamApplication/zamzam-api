@@ -6,6 +6,7 @@ from base64 import urlsafe_b64encode
 import ipaddress
 import os
 import socket
+import uuid
 from urllib.parse import urlparse
 
 from app.config import settings
@@ -109,9 +110,9 @@ async def send_whatsend_group_image(tahfiz: Tahfiz, group_id: str, image: bytes,
         raise RuntimeError("مفتاح WhatSend API غير مضبوط")
     media_url = whatsend_media_url(api_url, groups_url)
     await validate_whatsend_url(media_url)
-    headers = {"Authorization": f"Bearer {api_key}"}
-    if idempotency_key:
-        headers["Idempotency-Key"] = idempotency_key
+    # WhatSend's WhatsApp provider rejects sends without a key; callers pass a stable one when a
+    # retry must not double-post (the daily schedule), otherwise every send gets a fresh key.
+    headers = {"Authorization": f"Bearer {api_key}", "Idempotency-Key": idempotency_key or f"zamzam-{uuid.uuid4().hex}"}
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(media_url, headers=headers, data={"group_id": group_id, "caption": caption},
                                  files={"file": (filename, image, "image/jpeg")})
