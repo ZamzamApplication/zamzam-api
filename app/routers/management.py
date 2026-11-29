@@ -71,9 +71,15 @@ from app.models import (
     expense_category_options,
     excused_absence_reset_status_options,
 )
-from app.permissions import SYSTEM_ADMIN, membership_roles, role_summary, roles_by_membership, set_membership_roles
-from app.routers.auth import TenantContext, get_tenant_context, pwd_context, require_super_admin, require_permission, student_scope_clause
-from app.routers.roles import assert_admin_continuity, assert_can_grant_roles, resolve_requested_roles
+from app.permissions import SYSTEM_ADMIN, role_summary, roles_by_membership, set_membership_roles
+from app.routers.auth import TenantContext, pwd_context, require_super_admin, require_permission, student_scope_clause
+from app.routers.roles import (
+    assert_admin_continuity,
+    assert_can_grant_roles,
+    assert_can_manage_member,
+    load_tahfiz_roles,
+    resolve_requested_roles,
+)
 from app.routers.subscriptions import (
     ensure_current_subscription_records,
     monthly_period,
@@ -655,7 +661,10 @@ def compress_profile_image(content: bytes) -> bytes:
 @router.get("/sheikhs")
 async def list_sheikhs(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission(
+        "halaqat.view", "students.view", "staff.manage", "competitions.manage",
+        "registration.manage", "settings.manage", "trips.manage", any_of=True,
+    )),
 ):
     result = await db.execute(
         select(Sheikh)
@@ -2558,12 +2567,8 @@ async def update_user(
     if not row:
         raise HTTPException(status_code=404, detail="User not found")
     user, membership = row
-    current_roles = await membership_roles(db, membership.id)
-    # Members with role links are protected by the same guardrails as the roles they hold.
-    if current_roles:
-        assert_can_grant_roles(context, current_roles)
-    elif membership.role == UserRole.admin and not context.is_platform_admin and not context.holds_admin_role:
-        raise HTTPException(status_code=403, detail={"code": "admin_role_required", "message": "تعديل المدير يتطلب أن تكون مديرًا"})
+    # Members can only be edited by someone who could have granted their access.
+    current_roles = await assert_can_manage_member(db, context, membership)
 
     if body.username is not None and body.username != user.username:
         duplicate = await db.scalar(select(User.id).where(User.username == body.username, User.id != user.id))
@@ -2583,32 +2588,36 @@ async def update_user(
         if user.tahfiz_id == context.tahfiz_id:
             user.sheikh_id = membership.sheikh_id
 
+    # Old clients always echo the legacy ``role``; only an actual change of it counts.
+    new_roles = None
+    if body.role_ids is not None:
+        new_roles = await load_tahfiz_roles(db, context.tahfiz_id, body.role_ids)
+    elif body.role is not None and body.role != membership.role.value:
+        new_roles = await resolve_requested_roles(db, context.tahfiz_id, role_ids=None, legacy_role=body.role)
+    old_ids = sorted(role.id for role in current_roles)
     details = [f"user={user.id}"]
-    if body.role_ids is not None or body.role is not None:
-        new_roles = await resolve_requested_roles(db, context.tahfiz_id, role_ids=body.role_ids, legacy_role=body.role)
-        old_ids = sorted(role.id for role in current_roles)
+    if new_roles is not None and (sorted(role.id for role in new_roles) != old_ids or not current_roles):
         new_ids = sorted(role.id for role in new_roles)
-        if new_ids != old_ids or not current_roles:
-            if user.id == context.user.id:
-                raise HTTPException(status_code=403, detail={"code": "cannot_change_own_roles", "message": "لا يمكنك تغيير أدوارك بنفسك"})
-            assert_can_grant_roles(context, new_roles)
-            await assert_admin_continuity(
-                db,
-                tahfiz_id=context.tahfiz_id,
-                owner_user_id=context.tahfiz.owner_user_id,
-                membership=membership,
-                keeps_admin=any(role.system_key == SYSTEM_ADMIN for role in new_roles),
-            )
-            await set_membership_roles(db, membership, new_roles)
-            details.append(f"roles={','.join(map(str, old_ids))}->{','.join(map(str, new_ids))}")
-            db.add(AuditLog(
-                actor_user_id=context.user.id,
-                tahfiz_id=context.tahfiz_id,
-                action="member.roles_changed",
-                details=f"user={user.id}; roles={','.join(map(str, old_ids))}->{','.join(map(str, new_ids))}",
-            ))
-    elif "sheikh_id" in body.model_fields_set and current_roles:
-        # Refresh the legacy role column, which depends on the sheikh link.
+        if user.id == context.user.id:
+            raise HTTPException(status_code=403, detail={"code": "cannot_change_own_roles", "message": "لا يمكنك تغيير أدوارك بنفسك"})
+        assert_can_grant_roles(context, new_roles)
+        await assert_admin_continuity(
+            db,
+            tahfiz_id=context.tahfiz_id,
+            owner_user_id=context.tahfiz.owner_user_id,
+            membership=membership,
+            keeps_admin=any(role.system_key == SYSTEM_ADMIN for role in new_roles),
+        )
+        await set_membership_roles(db, membership, new_roles)
+        details.append(f"roles={','.join(map(str, old_ids))}->{','.join(map(str, new_ids))}")
+        db.add(AuditLog(
+            actor_user_id=context.user.id,
+            tahfiz_id=context.tahfiz_id,
+            action="member.roles_changed",
+            details=f"user={user.id}; roles={','.join(map(str, old_ids))}->{','.join(map(str, new_ids))}",
+        ))
+    elif current_roles:
+        # The legacy role column depends on the sheikh link; keep it current.
         await set_membership_roles(db, membership, current_roles)
     if user.tahfiz_id == context.tahfiz_id and user.role != UserRole.super_admin:
         user.role = membership.role
@@ -2644,11 +2653,7 @@ async def delete_user(
     user, membership = row
     if user.id in (context.user.id, context.tahfiz.owner_user_id):
         raise HTTPException(status_code=400, detail="The owner or current user cannot be deleted")
-    target_roles = await membership_roles(db, membership.id)
-    if target_roles:
-        assert_can_grant_roles(context, target_roles)
-    elif membership.role == UserRole.admin and not context.is_platform_admin and not context.holds_admin_role:
-        raise HTTPException(status_code=403, detail={"code": "admin_role_required", "message": "إزالة مدير تتطلب أن تكون مديرًا"})
+    await assert_can_manage_member(db, context, membership)
     await assert_admin_continuity(
         db,
         tahfiz_id=context.tahfiz_id,

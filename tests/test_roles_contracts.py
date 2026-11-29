@@ -316,8 +316,57 @@ class RoleContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(owner_roles, ["admin"])
 
 
-if __name__ == "__main__":
-    unittest.main()
+    async def test_legacy_role_echo_keeps_custom_roles_and_self_edits_work(self):
+        custom = (await self.create_role("مشرف مسابقات", ["competitions.manage"])).json()["id"]
+        assigned = await self.set_roles(12, [custom])
+        legacy = assigned.json()["role"]
+        # Old clients send the unchanged legacy role with every edit.
+        renamed = await self.client.put("/users/12", headers=self.owner, json={"username": "renamed", "role": legacy})
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual([role["id"] for role in renamed.json()["roles"]], [custom])
+        # Members with staff.manage can edit their own profile while echoing their legacy role.
+        me = await self.client.put("/users/13", headers=self.staff, json={"username": "self-renamed", "role": "sheikh"})
+        self.assertEqual(me.status_code, 200, me.text)
+        self.assertEqual([role["id"] for role in me.json()["roles"]], [self.staff_role_id])
+
+    async def test_finance_only_members_cannot_list_sheikh_contacts(self):
+        response = await self.client.get("/sheikhs", headers=self.auditor)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"]["code"], "permission_required")
+        self.assertEqual((await self.client.get("/sheikhs", headers=self.sheikh)).status_code, 200)
+        self.assertEqual((await self.client.get("/finance/settings", headers=self.auditor)).status_code, 200)
+
+    async def test_unlinked_legacy_members_are_protected_like_linked_ones(self):
+        async with self.sessions() as db:
+            await db.execute(MembershipRole.__table__.delete().where(
+                MembershipRole.membership_id == self.memberships[12]))
+            await db.commit()
+        password = await self.client.put("/users/12", headers=self.staff, json={"password": "taken-over-123"})
+        self.assertEqual(password.status_code, 403)
+        self.assertEqual((await self.client.delete("/users/12", headers=self.staff)).status_code, 403)
+        # The fallback still grants the legacy auditor access.
+        self.assertEqual((await self.client.get("/finance/overview", headers=self.auditor)).status_code, 200)
+
+    async def test_editing_a_role_refreshes_holders_legacy_role(self):
+        role_id = (await self.create_role("محاسب", ["finance.view"])).json()["id"]
+        self.assertEqual((await self.set_roles(12, [role_id])).json()["role"], "auditor")
+        await self.client.put(f"/roles/{role_id}", headers=self.owner, json={"permissions": ["finance.view", "halaqat.record"]})
+        users = {user["id"]: user for user in (await self.client.get("/users", headers=self.owner)).json()}
+        self.assertEqual(users[12]["role"], "sheikh")
+        self.assertEqual((await self.me(self.auditor))["role"], "sheikh")
+
+    async def test_tenant_admin_capability_is_only_for_admins(self):
+        self.assertNotIn("tenant_admin", (await self.me(self.staff))["capabilities"])
+        self.assertIn("tenant_admin", (await self.me(self.owner))["capabilities"])
+
+    async def test_permission_errors_name_what_is_missing(self):
+        response = await self.client.get("/users", headers=self.sheikh)
+        self.assertEqual(response.json()["detail"]["permission"], "staff.manage")
+        self.assertEqual(response.json()["detail"]["missing"], ["staff.manage"])
+
+    async def test_legacy_admin_invitation_still_cannot_be_linked_to_a_sheikh(self):
+        response = await self.client.post("/invitations/", headers=self.owner, json={"role": "admin", "sheikh_id": 1})
+        self.assertEqual(response.status_code, 400)
 
 
 class RolesMigrationTests(unittest.TestCase):
@@ -378,3 +427,7 @@ class RolesMigrationTests(unittest.TestCase):
             with sqlite3.connect(database) as conn:
                 tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 self.assertFalse({"tahfiz_roles", "membership_roles", "invitation_roles"} & tables)
+
+
+if __name__ == "__main__":
+    unittest.main()

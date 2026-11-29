@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import MembershipRole, TahfizRole, UserRole, UserTahfizMembership
@@ -147,10 +148,14 @@ def legacy_role_for(*, holds_admin: bool, permissions: frozenset[str], sheikh_id
     return UserRole.sheikh
 
 
-def legacy_capabilities(permissions: frozenset[str], *, platform_admin: bool = False) -> list[str]:
+def legacy_capabilities(permissions: frozenset[str], *, platform_admin: bool = False, holds_admin: bool = False) -> list[str]:
+    """Old clients treat ``tenant_admin`` as the full admin UI, so only real admins get it."""
     if platform_admin:
         return ["platform_admin"]
-    return [name for name, key in LEGACY_CAPABILITIES if key in permissions]
+    return [
+        name for name, key in LEGACY_CAPABILITIES
+        if key in permissions and (name != "tenant_admin" or holds_admin)
+    ]
 
 
 async def ensure_system_roles(db: AsyncSession, tahfiz_id: int) -> dict[str, TahfizRole]:
@@ -176,10 +181,19 @@ async def ensure_system_roles(db: AsyncSession, tahfiz_id: int) -> dict[str, Tah
             system_key=key,
             permissions=dump_permissions(permissions),
         )
-        db.add(role)
-        taken_names.add(final_name)
+        try:
+            async with db.begin_nested():
+                db.add(role)
+                await db.flush()
+        except IntegrityError:
+            # A concurrent request seeded it first; use theirs.
+            role = await db.scalar(
+                select(TahfizRole).where(TahfizRole.tahfiz_id == tahfiz_id, TahfizRole.system_key == key)
+            )
+            if role is None:
+                raise
+        taken_names.add(role.name)
         by_key[key] = role
-    await db.flush()
     return by_key
 
 

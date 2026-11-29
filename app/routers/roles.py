@@ -25,9 +25,12 @@ from app.permissions import (
     catalog_json,
     dump_permissions,
     ensure_system_roles,
+    membership_roles,
     normalize_permissions,
     parse_permissions,
+    resolve_membership_access,
     role_json,
+    set_membership_roles,
 )
 from app.routers.auth import TenantContext, get_tenant_context, require_permission
 from app.time import utcnow
@@ -127,6 +130,49 @@ async def resolve_requested_roles(
     if key is None or legacy_role == UserRole.super_admin.value:
         raise http_error(400, "invalid_role", "Invalid tenant role")
     return [(await ensure_system_roles(db, tahfiz_id))[key]]
+
+
+async def assert_can_manage_member(
+    db: AsyncSession, context: TenantContext, membership: UserTahfizMembership,
+) -> list[TahfizRole]:
+    """A member may only be edited or removed by someone who could have granted their access.
+
+    Returns the member's current role links (empty for legacy, unlinked memberships).
+    """
+    roles = await membership_roles(db, membership.id)
+    if roles:
+        assert_can_grant_roles(context, roles)
+        return roles
+    if context.is_platform_admin:
+        return []
+    access = await resolve_membership_access(
+        db, tahfiz_id=membership.tahfiz_id, membership=membership, legacy_role=membership.role, roles=[],
+    )
+    if access.holds_admin and not context.holds_admin_role:
+        raise http_error(403, "admin_role_required", "إدارة المدير تتطلب أن تكون مديرًا")
+    assert_can_grant_permissions(context, access.permissions)
+    return []
+
+
+async def refresh_legacy_role(db: AsyncSession, membership: UserTahfizMembership, user: User | None = None) -> None:
+    """Recompute the deprecated ``role`` columns that old clients still read."""
+    roles = await membership_roles(db, membership.id)
+    if not roles:
+        return
+    await set_membership_roles(db, membership, roles)
+    user = user or await db.get(User, membership.user_id)
+    if user is not None and user.tahfiz_id == membership.tahfiz_id and user.role != UserRole.super_admin:
+        user.role = membership.role
+
+
+async def refresh_role_holders(db: AsyncSession, role: TahfizRole) -> None:
+    memberships = (await db.execute(
+        select(UserTahfizMembership)
+        .join(MembershipRole, MembershipRole.membership_id == UserTahfizMembership.id)
+        .where(MembershipRole.tahfiz_role_id == role.id)
+    )).scalars().all()
+    for membership in memberships:
+        await refresh_legacy_role(db, membership)
 
 
 def admin_holder_clause(tahfiz_id: int):
@@ -278,6 +324,8 @@ async def update_role(
             role.permissions = dump_permissions(after)
     if changes:
         role.updated_at = utcnow()
+        await db.flush()
+        await refresh_role_holders(db, role)
         db.add(AuditLog(
             actor_user_id=context.user.id,
             tahfiz_id=context.tahfiz_id,
@@ -344,6 +392,8 @@ __all__ = [
     "router",
     "assert_admin_continuity",
     "assert_can_grant_roles",
+    "assert_can_manage_member",
+    "refresh_legacy_role",
     "load_tahfiz_roles",
     "membership_holds_admin",
     "resolve_requested_roles",

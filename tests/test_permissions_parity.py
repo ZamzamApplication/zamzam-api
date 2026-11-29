@@ -212,14 +212,14 @@ LEGACY_AUDITOR_ALLOWLIST = {
 
 # Deliberate behaviour changes, all for finance-only members (old auditors):
 # the URL allowlist is gone, so they reach per-user and member-level endpoints
-# that carry no tenant data beyond what every member sees, plus one finance read.
+# that are per-user (plans, saved filters, feedback, own tahfiz requests), plus one finance read.
 AUDITOR_GAINS = {
     ("POST", "/auth/tahfiz"), ("POST", "/auth/default-tahfiz"),
     ("POST", "/invitations/accept/{token}"),
     ("GET", "/personal-plans"), ("POST", "/personal-plans"), ("GET", "/personal-plans/{plan_id}"),
     ("PUT", "/personal-plans/{plan_id}"), ("PATCH", "/personal-plans/{plan_id}"),
     ("PATCH", "/personal-plans/{plan_id}/progress"), ("DELETE", "/personal-plans/{plan_id}"),
-    ("POST", "/feedback"), ("GET", "/sheikhs"),
+    ("POST", "/feedback"),
     ("GET", "/saved-filters/"), ("POST", "/saved-filters/"),
     ("PUT", "/saved-filters/{filter_id}"), ("DELETE", "/saved-filters/{filter_id}"),
     ("GET", "/subscriptions/students/{student_id}/current"),
@@ -227,7 +227,7 @@ AUDITOR_GAINS = {
 
 # Tenant routes that intentionally only need membership (no permission).
 MEMBER_LEVEL = {
-    ("POST", "/feedback"), ("GET", "/sheikhs"), ("GET", "/roles/catalog"),
+    ("POST", "/feedback"), ("GET", "/roles/catalog"),
     ("GET", "/saved-filters/"), ("POST", "/saved-filters/"),
     ("PUT", "/saved-filters/{filter_id}"), ("DELETE", "/saved-filters/{filter_id}"),
 }

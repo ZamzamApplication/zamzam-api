@@ -439,13 +439,16 @@ def require_permission(*permissions: str, any_of: bool = False):
         raise ValueError(f"Unknown permissions: {unknown}")
 
     async def dependency(context: TenantContext = Depends(get_tenant_context)) -> TenantContext:
-        allowed = context.can_any(*permissions) if any_of else all(context.can(key) for key in permissions)
+        missing = [key for key in permissions if not context.can(key)]
+        allowed = len(missing) < len(permissions) if any_of else not missing
         if not allowed:
             raise HTTPException(
                 status_code=403,
                 detail={
                     "code": "permission_required",
-                    "permission": permissions[0] if len(permissions) == 1 or not any_of else list(permissions),
+                    "permission": list(permissions) if any_of else missing[0],
+                    "missing": missing,
+                    "any_of": any_of,
                     "message": "ليست لديك صلاحية لهذا الإجراء",
                 },
             )
@@ -731,6 +734,7 @@ async def get_me(
     if is_platform_admin:
         permissions = ALL_PERMISSIONS
         active_roles: tuple = ()
+        holds_admin = True
     elif tahfiz is not None:
         access = await resolve_membership_access(
             db,
@@ -741,9 +745,11 @@ async def get_me(
         )
         permissions = access.permissions
         active_roles = access.roles
+        holds_admin = access.holds_admin
     else:
         permissions = frozenset()
         active_roles = ()
+        holds_admin = False
     effective_role = (
         UserRole.super_admin
         if is_platform_admin
@@ -768,7 +774,7 @@ async def get_me(
         "attendance_all_students_access": attendance_all_students_access,
         "tahfiz_id": tahfiz.id if tahfiz else None,
         "default_tahfiz_id": user.default_tahfiz_id or user.tahfiz_id,
-        "capabilities": legacy_capabilities(permissions, platform_admin=is_platform_admin),
+        "capabilities": legacy_capabilities(permissions, platform_admin=is_platform_admin, holds_admin=holds_admin),
         "permissions": sorted(permissions),
         "roles": [role_summary(role) for role in active_roles],
         "memberships": [

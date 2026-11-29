@@ -156,6 +156,8 @@ async def create_invitation(
     db: AsyncSession = Depends(get_db),
     context: TenantContext = Depends(require_permission("staff.manage")),
 ):
+    if body.role_ids is None and body.role == UserRole.admin.value and body.sheikh_id is not None:
+        raise HTTPException(status_code=400, detail="Admin invitations cannot be assigned to a sheikh")
     roles = await resolve_requested_roles(db, context.tahfiz_id, role_ids=body.role_ids, legacy_role=body.role)
     assert_can_grant_roles(context, roles)
     sheikh = await validate_invitation_sheikh(body.sheikh_id, context.tahfiz_id, db)
