@@ -16,7 +16,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 FONT_PATH = Path(__file__).parent / "assets" / "fonts" / "Cairo.ttf"
 W = 1080
 PAD = 64
-S = 2  # supersampling: every layout unit is drawn at 2px for a crisp 2160px-wide image
+# Every layout unit is drawn at 1.5px (1620px wide: above what WhatsApp keeps). The canvas is RGB and
+# every glow/gradient layer is cropped to its own region, keeping peak memory small enough for a
+# 256MB API machine; full-canvas RGBA layers at 2x previously used 300MB+ and got the process OOM-killed.
+S = 1.5
 MAX_LIST_ROWS = 40
 GOLD = ["#fff6d5", "#ffd75e", "#f5b301", "#b87400"]
 TROPHY_COLORS = {"gold": "#f5b301", "silver": "#a8b3c2", "bronze": "#cd7f32"}
@@ -89,7 +92,7 @@ def wrap(text: str, face, max_width: float, max_lines: int) -> list[str]:
     return [*lines[:max_lines - 1], fit(" ".join(lines[max_lines - 1:]), face, max_width)]
 
 
-def vertical_gradient(width: int, height: int, stops: list[str], alpha: float = 1.0) -> Image.Image:
+def vertical_gradient(width: int, height: int, stops: list[str], alpha: float = 1.0, mode: str = "RGBA") -> Image.Image:
     colors = [rgba(c, alpha) for c in stops]
     column = Image.new("RGBA", (1, max(height, 1)))
     span = max(height - 1, 1)
@@ -98,7 +101,7 @@ def vertical_gradient(width: int, height: int, stops: list[str], alpha: float = 
         i = min(int(t), len(colors) - 2)
         f = t - i
         column.putpixel((0, y), tuple(round(a + (b - a) * f) for a, b in zip(colors[i], colors[i + 1])))
-    return column.resize((max(width, 1), max(height, 1)), Image.Resampling.NEAREST)
+    return column.convert(mode).resize((max(width, 1), max(height, 1)), Image.Resampling.NEAREST)
 
 
 def star_points(cx: float, cy: float, r: float) -> list[list[tuple[int, int]]]:
@@ -128,45 +131,61 @@ HANDLE_R = [(64 - x, y) for x, y in HANDLE_L]
 SHINE = bezier((24, 14), (24, 22), (26, 28), (30, 32))
 
 
+def blend(img: Image.Image, layer: Image.Image, origin: tuple[int, int]) -> None:
+    """Alpha-composite an RGBA layer onto the opaque RGB canvas at origin."""
+    img.paste(layer, origin, layer)
+
+
+def blurred_shape(img: Image.Image, box: tuple[float, float, float, float], radius: int, paint) -> None:
+    """Paint into a layer covering only box (pixels) plus blur margin, blur it, and blend it in."""
+    margin = radius * 3
+    ox, oy = int(box[0]) - margin, int(box[1]) - margin
+    layer = Image.new("RGBA", (int(box[2] - box[0]) + 2 * margin, int(box[3] - box[1]) + 2 * margin))
+    paint(ImageDraw.Draw(layer), ox, oy)
+    blend(img, layer.filter(ImageFilter.GaussianBlur(radius)), (ox, oy))
+
+
 def draw_trophy(img: Image.Image, cx: float, cy: float, size: float, color: str) -> None:
     k = size / 64
     tx = lambda pts: [(u(cx - size / 2 + x * k), u(cy - size / 2 + y * k)) for x, y in pts]
 
-    def paint(layer):
-        d = ImageDraw.Draw(layer)
-        d.polygon(tx(CUP), fill=rgba(color))
-        d.rectangle([*tx([(28, 40)])[0], *tx([(36, 48)])[0]], fill=rgba(color))
-        (x0, y0), (x1, y1) = tx([(17, 48), (47, 56)])
+    def paint(d, ox=0, oy=0):
+        shift = lambda pts: [(x - ox, y - oy) for x, y in pts]
+        d.polygon(shift(tx(CUP)), fill=rgba(color))
+        d.rectangle([*shift(tx([(28, 40)]))[0], *shift(tx([(36, 48)]))[0]], fill=rgba(color))
+        (x0, y0), (x1, y1) = shift(tx([(17, 48), (47, 56)]))
         d.rounded_rectangle([x0, y0, x1, y1], radius=u(3 * k), fill=rgba(color))
         for handle in (HANDLE_L, HANDLE_R):
-            d.line(tx(handle), fill=rgba(color), width=max(u(4 * k), 1), joint="curve")
+            d.line(shift(tx(handle)), fill=rgba(color), width=max(u(4 * k), 1), joint="curve")
 
-    glow = Image.new("RGBA", img.size)
-    paint(glow)
-    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(u(10))))
-    paint(img)
+    blurred_shape(img, (u(cx - size / 2), u(cy - size / 2), u(cx + size / 2), u(cy + size / 2)), u(10), paint)
+    paint(ImageDraw.Draw(img, "RGBA"))
     ImageDraw.Draw(img, "RGBA").line(tx(SHINE), fill=(255, 255, 255, 128), width=max(u(3 * k), 1), joint="curve")
 
 
 def gradient_text(img, xy, text, face, stops, anchor="mm", stroke=None):
-    mask = Image.new("L", img.size)
-    ImageDraw.Draw(mask).text(xy, text, font=face, fill=255, anchor=anchor, direction="rtl", language="ar")
+    kw = dict(font=face, anchor=anchor, direction="rtl", language="ar")
+    left, top, right, bottom = face.getbbox(text, anchor=anchor, direction="rtl", language="ar")
+    if stroke:
+        glow_radius = u(16)
+        blurred_shape(img, (xy[0] + left, xy[1] + top, xy[0] + right, xy[1] + bottom), glow_radius,
+                      lambda d, ox, oy: d.text((xy[0] - ox, xy[1] - oy), text, fill=rgba("#f5b301", 0.6), **kw))
+        pad = u(stroke[1]) + u(4)
+        ox, oy = int(xy[0] + left) - pad, int(xy[1] + top) - pad
+        shadow = Image.new("RGBA", (int(right - left) + 2 * pad, int(bottom - top) + 3 * pad))
+        ImageDraw.Draw(shadow).text((xy[0] - ox, xy[1] + u(4) - oy), text, fill=rgba(stroke[0]),
+                                    stroke_width=u(stroke[1]), stroke_fill=rgba(stroke[0]), **kw)
+        blend(img, shadow, (ox, oy))
+    ox, oy = int(xy[0] + left), int(xy[1] + top)
+    mask = Image.new("L", (int(right - left) + 1, int(bottom - top) + 1))
+    ImageDraw.Draw(mask).text((xy[0] - ox, xy[1] - oy), text, fill=255, **kw)
     box = mask.getbbox()
     if not box:
         return
-    if stroke:
-        shadow = Image.new("RGBA", img.size)
-        ImageDraw.Draw(shadow).text((xy[0], xy[1] + u(4)), text, font=face, fill=rgba(stroke[0]), anchor=anchor,
-                                    direction="rtl", language="ar", stroke_width=u(stroke[1]), stroke_fill=rgba(stroke[0]))
-        glow = Image.new("RGBA", img.size)
-        ImageDraw.Draw(glow).text(xy, text, font=face, fill=rgba("#f5b301", 0.6), anchor=anchor, direction="rtl", language="ar")
-        img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(u(16))))
-        img.alpha_composite(shadow)
-    fill = vertical_gradient(box[2] - box[0], box[3] - box[1], stops)
-    layer = Image.new("RGBA", img.size)
-    layer.paste(fill, box[:2])
+    layer = Image.new("RGBA", mask.size)
+    layer.paste(vertical_gradient(box[2] - box[0], box[3] - box[1], stops), box[:2])
     layer.putalpha(mask)
-    img.alpha_composite(layer)
+    blend(img, layer, (ox, oy))
 
 
 def text(draw, xy, value, face, color, anchor="mm"):
@@ -180,7 +199,7 @@ def divider(img, y: float, half: float) -> None:
         alpha = 1 - abs(x / line.width * 2 - 1)
         for yy in range(line.height):
             line.putpixel((x, yy), rgba("#f5b301", 0.9 * alpha))
-    img.alpha_composite(line, (u(cx - half), u(y - 1)))
+    blend(img, line, (u(cx - half), u(y - 1)))
     d = ImageDraw.Draw(img, "RGBA")
     for dx, r in ((0, 9), (-28, 5), (28, 5)):
         d.polygon([(u(cx + dx), u(y - r)), (u(cx + dx + r), u(y)), (u(cx + dx), u(y + r)), (u(cx + dx - r), u(y))], fill=rgba(GOLD[2]))
@@ -222,36 +241,37 @@ def render_standings_poster(*, title: str, status: str, start_date: date, end_da
     list_h = len(listed) * row_h + 40 if listed else 0
     H = round(header_end + podium_h + list_h + (50 if hidden else 0) + 150)
 
-    img = vertical_gradient(u(W), u(H), ["#061428", "#0b2c4a", "#04101f"])
-    glow = Image.new("RGBA", img.size)
-    ImageDraw.Draw(glow).ellipse([u(W / 2 - 380), u(emblem_y - 330), u(W / 2 + 380), u(emblem_y + 330)], fill=rgba("#f5b301", 0.32))
-    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(u(120))))
+    img = vertical_gradient(u(W), u(H), ["#061428", "#0b2c4a", "#04101f"], mode="RGB")
+    # Big soft glow behind the emblem: blurred at quarter size and upscaled, so the blur stays cheap.
+    gw, gh = u(W), u(emblem_y + 560)
+    glow = Image.new("RGBA", (gw // 4, gh // 4))
+    ImageDraw.Draw(glow).ellipse([(u(W / 2 - 380)) // 4, max(u(emblem_y - 330), 0) // 4, u(W / 2 + 380) // 4, u(emblem_y + 330) // 4],
+                                 fill=rgba("#f5b301", 0.32))
+    glow = glow.filter(ImageFilter.GaussianBlur(u(120) // 4)).resize((gw, gh), Image.Resampling.BILINEAR)
+    blend(img, glow, (0, 0))
+    del glow
 
-    lattice = Image.new("RGBA", img.size)
-    ld = ImageDraw.Draw(lattice)
+    ld = ImageDraw.Draw(img, "RGBA")
     for row_i, y in enumerate(range(0, H + 90, 90)):
         for x in range(45 if row_i % 2 else 0, W + 90, 90):
             for square in star_points(x, y, 26):
                 ld.polygon(square, outline=rgba("#ffd75e", 0.06), width=u(1.5))
-    img.alpha_composite(lattice)
 
     d = ImageDraw.Draw(img, "RGBA")
     d.rounded_rectangle([u(24), u(24), u(W - 24), u(H - 24)], radius=u(36), outline=rgba("#f5b301", 0.55), width=u(3))
     d.rounded_rectangle([u(36), u(36), u(W - 36), u(H - 36)], radius=u(28), outline=rgba("#f5b301", 0.2), width=u(1.5))
 
     # Emblem: gold star, inner night-blue star, ring and trophy.
-    halo = Image.new("RGBA", img.size)
+    star_box = (u(W / 2 - 118), u(emblem_y - 118), u(W / 2 + 118), u(emblem_y + 118))
+    blurred_shape(img, star_box, u(24), lambda d, ox, oy: [
+        d.polygon([(x - ox, y - oy) for x, y in square], fill=rgba("#f5b301", 0.7)) for square in star_points(W / 2, emblem_y, 118)])
+    ox, oy = star_box[0], star_box[1]
+    star_mask = Image.new("L", (star_box[2] - ox + 1, star_box[3] - oy + 1))
     for square in star_points(W / 2, emblem_y, 118):
-        ImageDraw.Draw(halo).polygon(square, fill=rgba("#f5b301", 0.7))
-    img.alpha_composite(halo.filter(ImageFilter.GaussianBlur(u(24))))
-    star_mask = Image.new("L", img.size)
-    for square in star_points(W / 2, emblem_y, 118):
-        ImageDraw.Draw(star_mask).polygon(square, fill=255)
-    box = star_mask.getbbox()
-    gold_layer = Image.new("RGBA", img.size)
-    gold_layer.paste(vertical_gradient(box[2] - box[0], box[3] - box[1], GOLD), box[:2])
+        ImageDraw.Draw(star_mask).polygon([(x - ox, y - oy) for x, y in square], fill=255)
+    gold_layer = vertical_gradient(star_mask.width, star_mask.height, GOLD)
     gold_layer.putalpha(star_mask)
-    img.alpha_composite(gold_layer)
+    blend(img, gold_layer, (ox, oy))
     d = ImageDraw.Draw(img, "RGBA")
     for square in star_points(W / 2, emblem_y, 104):
         d.polygon(square, fill=rgba("#0a2440"))
@@ -289,7 +309,7 @@ def render_standings_poster(*, title: str, status: str, start_date: date, end_da
             ImageDraw.Draw(block_mask).rounded_rectangle([0, 0, block_mask.width, block_mask.height + u(30)], radius=u(22), fill=255)
             block = vertical_gradient(block_mask.width, block_mask.height, list(PODIUM_GRADIENTS[trophy]))
             block.putalpha(block_mask)
-            img.alpha_composite(block, (u(x), u(top)))
+            blend(img, block, (u(x), u(top)))
             d = ImageDraw.Draw(img, "RGBA")
             text(d, (cx, top + BLOCK_HEIGHTS[trophy] / 2 + 4), ar_num(row["rank"]), font(84 if trophy == "gold" else 64, 900), rgba(PODIUM_RANK_COLORS[trophy]))
             text(d, (cx, top - 28), f"{ar_num(row['points'])} نقطة", font(26, 700), rgba(TROPHY_COLORS[trophy]))
@@ -310,15 +330,13 @@ def render_standings_poster(*, title: str, status: str, start_date: date, end_da
     if listed:
         y += 20
         left, right = PAD, W - PAD
-        overlay = Image.new("RGBA", img.size)
-        od = ImageDraw.Draw(overlay)
+        od = ImageDraw.Draw(img, "RGBA")  # rows never overlap, so drawing straight onto the canvas blends correctly
         for i in range(len(listed)):
             top = y + i * row_h
             od.rounded_rectangle([u(left), u(top), u(right), u(top + row_h - 12)], radius=u(18),
                                  fill=(255, 255, 255, 13 if i % 2 else 23))
             mid = top + (row_h - 12) / 2
             od.ellipse([u(right - 66), u(mid - 24), u(right - 18), u(mid + 24)], fill=rgba("#f5b301", 0.16))
-        img.alpha_composite(overlay)
         d = ImageDraw.Draw(img, "RGBA")
         for i, row in enumerate(listed):
             mid = y + i * row_h + (row_h - 12) / 2
@@ -342,5 +360,5 @@ def render_standings_poster(*, title: str, status: str, start_date: date, end_da
          f"من {ar_date(start_date)} إلى {ar_date(end_date)}  ·  {ar_num(len(standings))} متسابق", font(24, 700), rgba("#ffe9a8"))
 
     out = io.BytesIO()
-    img.convert("RGB").save(out, "JPEG", quality=90, optimize=True, progressive=True)
+    img.save(out, "JPEG", quality=90)
     return out.getvalue()
