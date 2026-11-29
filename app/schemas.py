@@ -878,7 +878,9 @@ class SendStudentWarningRequest(BaseModel):
 class CreateUserRequest(BaseModel):
     username: str = Field(min_length=3, max_length=50)
     password: str = Field(min_length=8, max_length=200)
+    # Deprecated single legacy role; ``role_ids`` wins when both are sent.
     role: Literal["admin", "sheikh", "auditor"] = "sheikh"
+    role_ids: list[int] | None = Field(default=None, min_length=1, max_length=20)
     sheikh_id: int | None = None
 
 
@@ -886,12 +888,14 @@ class UpdateUserRequest(BaseModel):
     username: str | None = Field(default=None, min_length=3, max_length=50)
     password: str | None = Field(default=None, min_length=8, max_length=200)
     role: Literal["admin", "sheikh", "auditor"] | None = None
+    role_ids: list[int] | None = Field(default=None, min_length=1, max_length=20)
     sheikh_id: int | None = None
 
 
 class UpsertUserTahfizMembershipRequest(BaseModel):
     tahfiz_id: int
     role: Literal["admin", "sheikh"] = "admin"
+    role_ids: list[int] | None = Field(default=None, min_length=1, max_length=20)
     sheikh_id: int | None = None
 
 
@@ -901,6 +905,7 @@ class SetDefaultTahfizRequest(BaseModel):
 
 class CreateTahfizInvitationRequest(BaseModel):
     role: Literal["admin", "sheikh"] = "sheikh"
+    role_ids: list[int] | None = Field(default=None, min_length=1, max_length=20)
     sheikh_id: int | None = None
     expires_hours: int = Field(default=48, ge=1, le=168)
 

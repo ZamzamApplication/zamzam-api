@@ -279,7 +279,7 @@ def role_json(role: TahfizRole, *, member_count: int | None = None) -> dict:
         "system_key": role.system_key,
         "permissions": sorted(ALL_PERMISSIONS) if role.system_key == SYSTEM_ADMIN else sorted(parse_permissions(role.permissions)),
         "locked": role.system_key == SYSTEM_ADMIN,
-        "deletable": role.system_key is None or role.system_key == SYSTEM_AUDITOR,
+        "deletable": role.system_key is None,
     }
     if member_count is not None:
         data["member_count"] = member_count

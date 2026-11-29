@@ -71,7 +71,9 @@ from app.models import (
     expense_category_options,
     excused_absence_reset_status_options,
 )
+from app.permissions import SYSTEM_ADMIN, membership_roles, role_summary, roles_by_membership, set_membership_roles
 from app.routers.auth import TenantContext, get_tenant_context, pwd_context, require_super_admin, require_permission, student_scope_clause
+from app.routers.roles import assert_admin_continuity, assert_can_grant_roles, resolve_requested_roles
 from app.routers.subscriptions import (
     ensure_current_subscription_records,
     monthly_period,
@@ -369,7 +371,7 @@ async def update_student_custom_field_values(
 @router.get("/student-categories")
 async def list_student_categories(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_permission("students.view", "halaqat.view", any_of=True)),
+    context: TenantContext = Depends(require_permission("students.view")),
 ):
     rows = (await db.execute(select(StudentCategory).where(
         StudentCategory.tahfiz_id == context.tahfiz_id,
@@ -2449,6 +2451,21 @@ async def delete_circle_compat(circle_id: int, context: TenantContext = Depends(
 # ─── Users ───────────────────────────────────────────────────────────────────
 
 
+async def serialize_members(db: AsyncSession, rows, owner_user_id: int | None) -> list[dict]:
+    roles_map = await roles_by_membership(db, [membership.id for _, membership in rows])
+    return [
+        {
+            "id": user.id,
+            "username": user.username,
+            "role": membership.role.value,
+            "sheikh_id": membership.sheikh_id,
+            "roles": [role_summary(role) for role in roles_map.get(membership.id, [])],
+            "is_owner": owner_user_id is not None and user.id == owner_user_id,
+        }
+        for user, membership in rows
+    ]
+
+
 @router.get("/users")
 async def list_users(
     db: AsyncSession = Depends(get_db),
@@ -2462,17 +2479,18 @@ async def list_users(
             UserTahfizMembership.is_active == True,
             User.is_active == True,
         )
+        .order_by(User.username)
     )
-    rows = result.all()
-    return [
-        {
-            "id": user.id,
-            "username": user.username,
-            "role": membership.role.value,
-            "sheikh_id": membership.sheikh_id,
-        }
-        for user, membership in rows
-    ]
+    return await serialize_members(db, result.all(), context.tahfiz.owner_user_id)
+
+
+async def validated_sheikh_link(db: AsyncSession, context: TenantContext, sheikh_id: int | None) -> int | None:
+    if sheikh_id is None:
+        return None
+    sheikh = await db.scalar(select(Sheikh).where(Sheikh.id == sheikh_id, Sheikh.tahfiz_id == context.tahfiz_id))
+    if not sheikh:
+        raise HTTPException(status_code=404, detail="Sheikh not found")
+    return sheikh.id
 
 
 @router.post("/users")
@@ -2485,32 +2503,39 @@ async def create_user(
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Username already exists")
 
-    if body.role not in (UserRole.admin.value, UserRole.sheikh.value, UserRole.auditor.value):
-        raise HTTPException(status_code=400, detail="Invalid tenant role")
-    if body.sheikh_id is not None:
-        sheikh = await db.scalar(select(Sheikh).where(Sheikh.id == body.sheikh_id, Sheikh.tahfiz_id == context.tahfiz_id))
-        if not sheikh:
-            raise HTTPException(status_code=404, detail="Sheikh not found")
+    roles = await resolve_requested_roles(db, context.tahfiz_id, role_ids=body.role_ids, legacy_role=body.role)
+    assert_can_grant_roles(context, roles)
+    sheikh_id = await validated_sheikh_link(db, context, body.sheikh_id)
     user = User(
         username=body.username,
         password_hash=pwd_context.hash(body.password),
-        role=UserRole(body.role),
-        sheikh_id=body.sheikh_id,
+        role=UserRole.sheikh,
+        sheikh_id=sheikh_id,
         tahfiz_id=context.tahfiz_id,
         default_tahfiz_id=context.tahfiz_id,
     )
     db.add(user)
     await db.flush()
-    db.add(UserTahfizMembership(
+    membership = UserTahfizMembership(
         user_id=user.id,
         tahfiz_id=context.tahfiz_id,
-        role=UserRole(body.role),
-        sheikh_id=body.sheikh_id,
+        role=UserRole.sheikh,
+        sheikh_id=sheikh_id,
         is_active=True,
         created_by_id=context.user.id,
+    )
+    db.add(membership)
+    await db.flush()
+    await set_membership_roles(db, membership, roles)
+    user.role = membership.role
+    db.add(AuditLog(
+        actor_user_id=context.user.id,
+        tahfiz_id=context.tahfiz_id,
+        action="user.created",
+        details=f"user={user.id}; roles={','.join(str(role.id) for role in roles)}; sheikh={sheikh_id}",
     ))
     await db.commit()
-    return {"id": user.id, "username": user.username, "role": user.role.value, "sheikh_id": user.sheikh_id}
+    return (await serialize_members(db, [(user, membership)], context.tahfiz.owner_user_id))[0]
 
 
 @router.put("/users/{user_id}")
@@ -2533,8 +2558,17 @@ async def update_user(
     if not row:
         raise HTTPException(status_code=404, detail="User not found")
     user, membership = row
+    current_roles = await membership_roles(db, membership.id)
+    # Members with role links are protected by the same guardrails as the roles they hold.
+    if current_roles:
+        assert_can_grant_roles(context, current_roles)
+    elif membership.role == UserRole.admin and not context.is_platform_admin and not context.holds_admin_role:
+        raise HTTPException(status_code=403, detail={"code": "admin_role_required", "message": "تعديل المدير يتطلب أن تكون مديرًا"})
 
-    if body.username is not None:
+    if body.username is not None and body.username != user.username:
+        duplicate = await db.scalar(select(User.id).where(User.username == body.username, User.id != user.id))
+        if duplicate:
+            raise HTTPException(status_code=400, detail="Username already exists")
         user.username = body.username
     if body.password is not None:
         user.password_hash = pwd_context.hash(body.password)
@@ -2544,44 +2578,49 @@ async def update_user(
             .where(DeviceSession.user_id == user.id, DeviceSession.revoked_at.is_(None))
             .values(revoked_at=utcnow())
         )
-    if body.role is not None:
-        if body.role not in (UserRole.admin.value, UserRole.sheikh.value, UserRole.auditor.value):
-            raise HTTPException(status_code=400, detail="Invalid tenant role")
-        if user.id == context.tahfiz.owner_user_id and body.role != UserRole.admin.value:
-            raise HTTPException(status_code=409, detail="Transfer ownership before demoting the owner")
-        if membership.role == UserRole.admin and body.role != UserRole.admin.value:
-            admin_count = await db.scalar(select(func.count(UserTahfizMembership.id)).where(
-                UserTahfizMembership.tahfiz_id == context.tahfiz_id,
-                UserTahfizMembership.role == UserRole.admin,
-                UserTahfizMembership.is_active == True,
-            ))
-            if (admin_count or 0) <= 1:
-                raise HTTPException(status_code=409, detail="A Tahfiz must keep at least one admin")
-        membership.role = UserRole(body.role)
-        if user.tahfiz_id == context.tahfiz_id:
-            user.role = UserRole(body.role)
     if "sheikh_id" in body.model_fields_set:
-        if body.sheikh_id is not None:
-            sheikh = await db.scalar(select(Sheikh).where(Sheikh.id == body.sheikh_id, Sheikh.tahfiz_id == context.tahfiz_id))
-            if not sheikh:
-                raise HTTPException(status_code=404, detail="Sheikh not found")
-        membership.sheikh_id = body.sheikh_id
+        membership.sheikh_id = await validated_sheikh_link(db, context, body.sheikh_id)
         if user.tahfiz_id == context.tahfiz_id:
-            user.sheikh_id = body.sheikh_id
+            user.sheikh_id = membership.sheikh_id
+
+    details = [f"user={user.id}"]
+    if body.role_ids is not None or body.role is not None:
+        new_roles = await resolve_requested_roles(db, context.tahfiz_id, role_ids=body.role_ids, legacy_role=body.role)
+        old_ids = sorted(role.id for role in current_roles)
+        new_ids = sorted(role.id for role in new_roles)
+        if new_ids != old_ids or not current_roles:
+            if user.id == context.user.id:
+                raise HTTPException(status_code=403, detail={"code": "cannot_change_own_roles", "message": "لا يمكنك تغيير أدوارك بنفسك"})
+            assert_can_grant_roles(context, new_roles)
+            await assert_admin_continuity(
+                db,
+                tahfiz_id=context.tahfiz_id,
+                owner_user_id=context.tahfiz.owner_user_id,
+                membership=membership,
+                keeps_admin=any(role.system_key == SYSTEM_ADMIN for role in new_roles),
+            )
+            await set_membership_roles(db, membership, new_roles)
+            details.append(f"roles={','.join(map(str, old_ids))}->{','.join(map(str, new_ids))}")
+            db.add(AuditLog(
+                actor_user_id=context.user.id,
+                tahfiz_id=context.tahfiz_id,
+                action="member.roles_changed",
+                details=f"user={user.id}; roles={','.join(map(str, old_ids))}->{','.join(map(str, new_ids))}",
+            ))
+    elif "sheikh_id" in body.model_fields_set and current_roles:
+        # Refresh the legacy role column, which depends on the sheikh link.
+        await set_membership_roles(db, membership, current_roles)
+    if user.tahfiz_id == context.tahfiz_id and user.role != UserRole.super_admin:
+        user.role = membership.role
 
     db.add(AuditLog(
         actor_user_id=context.user.id,
         tahfiz_id=context.tahfiz_id,
         action="user.updated",
-        details=f"user={user.id}",
+        details="; ".join(details),
     ))
     await db.commit()
-    return {
-        "id": user.id,
-        "username": user.username,
-        "role": membership.role.value,
-        "sheikh_id": membership.sheikh_id,
-    }
+    return (await serialize_members(db, [(user, membership)], context.tahfiz.owner_user_id))[0]
 
 
 @router.delete("/users/{user_id}")
@@ -2605,6 +2644,18 @@ async def delete_user(
     user, membership = row
     if user.id in (context.user.id, context.tahfiz.owner_user_id):
         raise HTTPException(status_code=400, detail="The owner or current user cannot be deleted")
+    target_roles = await membership_roles(db, membership.id)
+    if target_roles:
+        assert_can_grant_roles(context, target_roles)
+    elif membership.role == UserRole.admin and not context.is_platform_admin and not context.holds_admin_role:
+        raise HTTPException(status_code=403, detail={"code": "admin_role_required", "message": "إزالة مدير تتطلب أن تكون مديرًا"})
+    await assert_admin_continuity(
+        db,
+        tahfiz_id=context.tahfiz_id,
+        owner_user_id=context.tahfiz.owner_user_id,
+        membership=membership,
+        keeps_admin=False,
+    )
     await db.execute(sa_update(SavedFilter).where(
         SavedFilter.user_id == user.id,
         SavedFilter.tahfiz_id == context.tahfiz_id,

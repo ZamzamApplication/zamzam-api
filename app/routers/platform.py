@@ -1,20 +1,23 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.time import utcnow
 from app.models import AuditLog, Sheikh, Tahfiz, TahfizStatus, User, UserRole, UserTahfizMembership
+from app.permissions import SYSTEM_ADMIN, role_summary, roles_by_membership, set_membership_roles
 from app.routers.auth import require_super_admin
+from app.routers.roles import assert_admin_continuity, resolve_requested_roles
 from app.schemas import PlatformTahfizActionRequest, UpsertUserTahfizMembershipRequest
 
 router = APIRouter(prefix="/platform", tags=["platform"])
 
 
-def serialize_membership(membership: UserTahfizMembership, tahfiz: Tahfiz) -> dict:
+def serialize_membership(membership: UserTahfizMembership, tahfiz: Tahfiz, roles: list | None = None) -> dict:
     return {
+        "roles": [role_summary(role) for role in roles or []],
         "id": membership.id,
         "tahfiz_id": tahfiz.id,
         "tahfiz_name": tahfiz.name,
@@ -80,9 +83,10 @@ async def list_platform_users(
         .order_by(Tahfiz.name)
     )).all() if user_ids else []
     memberships_by_user: dict[int, list[dict]] = {}
+    roles_map = await roles_by_membership(db, [membership.id for membership, _ in rows])
     for membership, tahfiz in rows:
         memberships_by_user.setdefault(membership.user_id, []).append(
-            serialize_membership(membership, tahfiz)
+            serialize_membership(membership, tahfiz, roles_map.get(membership.id))
         )
     return [
         {
@@ -112,7 +116,7 @@ async def validate_membership_input(
         ))
         if not sheikh:
             raise HTTPException(status_code=404, detail="Sheikh not found in this Tahfiz")
-    if body.role == UserRole.sheikh.value and body.sheikh_id is None:
+    if body.role_ids is None and body.role == UserRole.sheikh.value and body.sheikh_id is None:
         raise HTTPException(status_code=400, detail="A sheikh membership requires a sheikh")
     return tahfiz, UserRole(body.role)
 
@@ -128,12 +132,21 @@ async def grant_user_membership(
     if not user or user.role == UserRole.super_admin:
         raise HTTPException(status_code=404, detail="Tenant user not found")
     tahfiz, role = await validate_membership_input(body, db)
+    roles = await resolve_requested_roles(db, tahfiz.id, role_ids=body.role_ids, legacy_role=body.role)
     membership = await db.scalar(select(UserTahfizMembership).where(
         UserTahfizMembership.user_id == user.id,
         UserTahfizMembership.tahfiz_id == tahfiz.id,
     ))
     action = "membership.updated" if membership else "membership.granted"
     if membership:
+        if membership.is_active:
+            await assert_admin_continuity(
+                db,
+                tahfiz_id=tahfiz.id,
+                owner_user_id=tahfiz.owner_user_id,
+                membership=membership,
+                keeps_admin=any(item.system_key == SYSTEM_ADMIN for item in roles),
+            )
         membership.role = role
         membership.sheikh_id = body.sheikh_id
         membership.is_active = True
@@ -147,6 +160,8 @@ async def grant_user_membership(
             created_by_id=admin.id,
         )
         db.add(membership)
+    await db.flush()
+    await set_membership_roles(db, membership, roles)
     if user.default_tahfiz_id is None:
         user.default_tahfiz_id = tahfiz.id
     user.is_active = True
@@ -154,11 +169,14 @@ async def grant_user_membership(
         actor_user_id=admin.id,
         tahfiz_id=tahfiz.id,
         action=action,
-        details=f"user={user.id}; role={role.value}; sheikh={body.sheikh_id}",
+        details=(
+            f"user={user.id}; role={membership.role.value}; "
+            f"roles={','.join(str(item.id) for item in roles)}; sheikh={body.sheikh_id}"
+        ),
     ))
     await db.commit()
     await db.refresh(membership)
-    return serialize_membership(membership, tahfiz)
+    return serialize_membership(membership, tahfiz, roles)
 
 
 @router.put("/users/{user_id}/memberships/{tahfiz_id}")
@@ -191,14 +209,13 @@ async def revoke_user_membership(
         raise HTTPException(status_code=404, detail="Active membership not found")
     if tahfiz.owner_user_id == user_id:
         raise HTTPException(status_code=409, detail="Transfer Tahfiz ownership before revoking the owner")
-    if membership.role == UserRole.admin:
-        admin_count = await db.scalar(select(func.count(UserTahfizMembership.id)).where(
-            UserTahfizMembership.tahfiz_id == tahfiz_id,
-            UserTahfizMembership.role == UserRole.admin,
-            UserTahfizMembership.is_active == True,
-        ))
-        if (admin_count or 0) <= 1:
-            raise HTTPException(status_code=409, detail="A Tahfiz must keep at least one admin")
+    await assert_admin_continuity(
+        db,
+        tahfiz_id=tahfiz_id,
+        owner_user_id=tahfiz.owner_user_id,
+        membership=membership,
+        keeps_admin=False,
+    )
     membership.is_active = False
     user = await db.get(User, user_id)
     if user and user.default_tahfiz_id == tahfiz_id:

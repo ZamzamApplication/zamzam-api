@@ -11,11 +11,23 @@ from app.database import get_db
 from app.config import settings
 from app.models import (
     AuditLog,
+    InvitationRole,
     Sheikh,
     TahfizInvitation,
+    TahfizRole,
     User,
     UserRole,
     UserTahfizMembership,
+)
+from app.permissions import (
+    LEGACY_ROLE_TO_SYSTEM_KEY,
+    SYSTEM_ADMIN,
+    SYSTEM_SHEIKH,
+    legacy_role_for,
+    parse_permissions,
+    role_summary,
+    set_membership_roles,
+    system_role,
 )
 from app.routers.auth import (
     TenantContext,
@@ -29,6 +41,7 @@ from app.routers.auth import (
     require_permission,
     set_web_session,
 )
+from app.routers.roles import assert_can_grant_roles, resolve_requested_roles
 from app.schemas import CreateTahfizInvitationRequest, InvitationRegistrationRequest
 
 router = APIRouter(prefix="/invitations", tags=["invitations"])
@@ -57,11 +70,13 @@ def serialize_invitation(
     invitation: TahfizInvitation,
     creator_username: str | None = None,
     sheikh_name: str | None = None,
+    roles: list[TahfizRole] | None = None,
 ) -> dict:
     return {
         "id": invitation.id,
         "tahfiz_id": invitation.tahfiz_id,
         "role": invitation.role.value,
+        "roles": [role_summary(role) for role in roles or []],
         "sheikh_id": invitation.sheikh_id,
         "sheikh_name": sheikh_name,
         "status": invitation_status(invitation),
@@ -75,25 +90,44 @@ def serialize_invitation(
     }
 
 
-async def validate_invitation_role(
-    role_value: str,
-    sheikh_id: int | None,
-    tahfiz_id: int,
-    db: AsyncSession,
-) -> tuple[UserRole, Sheikh | None]:
-    if role_value not in (UserRole.admin.value, UserRole.sheikh.value):
-        raise HTTPException(status_code=400, detail="Invitation role must be admin or sheikh")
-    sheikh = None
-    if sheikh_id is not None:
-        sheikh = await db.scalar(select(Sheikh).where(
-            Sheikh.id == sheikh_id,
-            Sheikh.tahfiz_id == tahfiz_id,
-        ))
-        if not sheikh:
-            raise HTTPException(status_code=404, detail="Sheikh not found in this Tahfiz")
-    if role_value == UserRole.admin.value and sheikh_id is not None:
-        raise HTTPException(status_code=400, detail="Admin invitations cannot be assigned to a sheikh")
-    return UserRole(role_value), sheikh
+async def invitation_roles_by_id(db: AsyncSession, invitation_ids: list[int]) -> dict[int, list[TahfizRole]]:
+    result: dict[int, list[TahfizRole]] = {invitation_id: [] for invitation_id in invitation_ids}
+    if not invitation_ids:
+        return result
+    rows = (await db.execute(
+        select(InvitationRole.invitation_id, TahfizRole)
+        .join(TahfizRole, TahfizRole.id == InvitationRole.tahfiz_role_id)
+        .where(InvitationRole.invitation_id.in_(invitation_ids))
+        .order_by(TahfizRole.id)
+    )).all()
+    for invitation_id, role in rows:
+        result[invitation_id].append(role)
+    return result
+
+
+async def roles_for_invitation(db: AsyncSession, invitation: TahfizInvitation) -> list[TahfizRole]:
+    """Roles granted by an invitation; invitations predating role links use their legacy role."""
+    roles = (await invitation_roles_by_id(db, [invitation.id]))[invitation.id]
+    if roles:
+        return roles
+    key = LEGACY_ROLE_TO_SYSTEM_KEY.get(invitation.role, SYSTEM_SHEIKH)
+    return [await system_role(db, invitation.tahfiz_id, key)]
+
+
+async def apply_invitation_roles(db: AsyncSession, membership: UserTahfizMembership, invitation: TahfizInvitation) -> None:
+    await set_membership_roles(db, membership, await roles_for_invitation(db, invitation))
+
+
+async def validate_invitation_sheikh(sheikh_id: int | None, tahfiz_id: int, db: AsyncSession) -> Sheikh | None:
+    if sheikh_id is None:
+        return None
+    sheikh = await db.scalar(select(Sheikh).where(
+        Sheikh.id == sheikh_id,
+        Sheikh.tahfiz_id == tahfiz_id,
+    ))
+    if not sheikh:
+        raise HTTPException(status_code=404, detail="Sheikh not found in this Tahfiz")
+    return sheikh
 
 
 @router.get("/")
@@ -109,8 +143,9 @@ async def list_invitations(
         .order_by(TahfizInvitation.created_at.desc())
         .limit(100)
     )).all()
+    roles_map = await invitation_roles_by_id(db, [invitation.id for invitation, _, _ in rows])
     return [
-        serialize_invitation(invitation, username, sheikh_name)
+        serialize_invitation(invitation, username, sheikh_name, roles_map.get(invitation.id))
         for invitation, username, sheikh_name in rows
     ]
 
@@ -121,27 +156,37 @@ async def create_invitation(
     db: AsyncSession = Depends(get_db),
     context: TenantContext = Depends(require_permission("staff.manage")),
 ):
-    role, sheikh = await validate_invitation_role(
-        body.role,
-        body.sheikh_id,
-        context.tahfiz_id,
-        db,
-    )
+    roles = await resolve_requested_roles(db, context.tahfiz_id, role_ids=body.role_ids, legacy_role=body.role)
+    assert_can_grant_roles(context, roles)
+    sheikh = await validate_invitation_sheikh(body.sheikh_id, context.tahfiz_id, db)
+    permissions: set[str] = set()
+    for role in roles:
+        permissions |= parse_permissions(role.permissions)
     raw_token = secrets.token_urlsafe(32)
     invitation = TahfizInvitation(
         tahfiz_id=context.tahfiz_id,
         token_hash=invitation_token_hash(raw_token),
-        role=role,
+        role=legacy_role_for(
+            holds_admin=any(role.system_key == SYSTEM_ADMIN for role in roles),
+            permissions=frozenset(permissions),
+            sheikh_id=sheikh.id if sheikh else None,
+        ),
         sheikh_id=sheikh.id if sheikh else None,
         created_by_id=context.user.id,
         expires_at=utcnow() + timedelta(hours=body.expires_hours),
     )
     db.add(invitation)
+    await db.flush()
+    for role in roles:
+        db.add(InvitationRole(invitation_id=invitation.id, tahfiz_role_id=role.id))
     db.add(AuditLog(
         actor_user_id=context.user.id,
         tahfiz_id=context.tahfiz_id,
         action="invitation.created",
-        details=f"role={role.value}; sheikh={body.sheikh_id}; expires_hours={body.expires_hours}",
+        details=(
+            f"role={invitation.role.value}; roles={','.join(str(role.id) for role in roles)}; "
+            f"sheikh={body.sheikh_id}; expires_hours={body.expires_hours}"
+        ),
     ))
     await db.commit()
     await db.refresh(invitation)
@@ -149,6 +194,7 @@ async def create_invitation(
         invitation,
         context.user.username,
         sheikh.name if sheikh else None,
+        roles,
     )
     result.update({"token": raw_token, "path": f"/invite/{raw_token}"})
     return result
@@ -173,6 +219,7 @@ async def preview_invitation(
         **serialize_invitation(
             invitation,
             sheikh_name=invitation.sheikh.name if invitation.sheikh else None,
+            roles=(await invitation_roles_by_id(db, [invitation.id]))[invitation.id],
         ),
         "tahfiz_name": invitation.tahfiz.name,
         "available": invitation_status(invitation) == "active",
@@ -238,14 +285,18 @@ async def register_with_invitation(
         await db.rollback()
         raise HTTPException(status_code=409, detail="Invitation has already been used")
 
-    db.add(UserTahfizMembership(
+    membership = UserTahfizMembership(
         user_id=user.id,
         tahfiz_id=invitation.tahfiz_id,
         role=invitation.role,
         sheikh_id=invitation.sheikh_id,
         is_active=True,
         created_by_id=invitation.created_by_id,
-    ))
+    )
+    db.add(membership)
+    await db.flush()
+    await apply_invitation_roles(db, membership, invitation)
+    user.role = membership.role
     db.add(AuditLog(
         actor_user_id=user.id,
         tahfiz_id=invitation.tahfiz_id,
@@ -321,6 +372,8 @@ async def accept_invitation(
             created_by_id=invitation.created_by_id,
         )
         db.add(membership)
+    await db.flush()
+    await apply_invitation_roles(db, membership, invitation)
     if user.default_tahfiz_id is None:
         user.default_tahfiz_id = invitation.tahfiz_id
     user.is_active = True
@@ -388,7 +441,12 @@ async def resend_invitation(
         created_by_id=context.user.id,
         expires_at=utcnow() + timedelta(hours=48),
     )
+    roles = await roles_for_invitation(db, invitation)
+    assert_can_grant_roles(context, roles)
     db.add(replacement)
+    await db.flush()
+    for role in roles:
+        db.add(InvitationRole(invitation_id=replacement.id, tahfiz_role_id=role.id))
     db.add(AuditLog(
         actor_user_id=context.user.id,
         tahfiz_id=context.tahfiz_id,
@@ -402,6 +460,7 @@ async def resend_invitation(
         replacement,
         context.user.username,
         sheikh.name if sheikh else None,
+        roles,
     )
     result.update({"token": raw_token, "path": f"/invite/{raw_token}"})
     return result
