@@ -15,6 +15,7 @@ from sqlalchemy import text
 from app.database import async_session, init_db
 from app.backup_scheduler import backup_loop
 from app.session_scheduler import schedule_loop
+from app.competition_whatsapp import competition_whatsapp_loop
 from app.routers import session_schedules
 from app.media import validate_media_token
 from app.routers.auth import ACCESS_COOKIE_NAME, CSRF_COOKIE_NAME
@@ -24,6 +25,7 @@ from app.seed import seed_data
 logger = logging.getLogger(__name__)
 backup_task: asyncio.Task | None = None
 schedule_task: asyncio.Task | None = None
+competition_whatsapp_task: asyncio.Task | None = None
 UPLOAD_DIR = Path(settings.UPLOAD_DIR)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -103,7 +105,7 @@ async def serve_upload(filepath: str, token: str):
 
 @app.on_event("startup")
 async def startup():
-    global backup_task, schedule_task
+    global backup_task, schedule_task, competition_whatsapp_task
     production = settings.APP_ENV.lower() == "production" or bool(os.getenv("FLY_APP_NAME"))
     security_issues = settings.security_issues()
     if security_issues and production:
@@ -113,11 +115,12 @@ async def startup():
     await seed_data()
     backup_task = asyncio.create_task(backup_loop(), name="sqlite-backup-loop")
     schedule_task = asyncio.create_task(schedule_loop(), name="weekly-session-loop")
+    competition_whatsapp_task = asyncio.create_task(competition_whatsapp_loop(), name="competition-whatsapp-loop")
 
 
 @app.on_event("shutdown")
 async def shutdown():
-    for task in (backup_task, schedule_task):
+    for task in (backup_task, schedule_task, competition_whatsapp_task):
         if task:
             task.cancel()
             try:

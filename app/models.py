@@ -1277,6 +1277,12 @@ class Competition(Base):
     show_photos: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Number of ranked rows shown publicly; 0 shows every participant with points.
     public_limit: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    # Daily WhatsApp standings image: sent once per local day at whatsapp_send_time ("HH:MM").
+    whatsapp_group_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    whatsapp_send_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    whatsapp_timezone: Mapped[str] = mapped_column(String(64), default="Africa/Cairo", nullable=False)
+    whatsapp_last_sent_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    whatsapp_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

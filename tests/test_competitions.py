@@ -1,4 +1,7 @@
 import importlib
+from contextlib import asynccontextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import inspect as python_inspect
 import unittest
 from datetime import date, timedelta
@@ -15,6 +18,7 @@ from app.database import Base
 from app.media import validate_media_token
 from app.models import (AuditLog, Competition, CompetitionEntry, CompetitionParticipant, Sheikh, Student,
                         StudentCategory, StudentCategoryMembership, StudentStatus, Tahfiz, TahfizStatus, User, UserRole)
+from app import competition_whatsapp as cw
 from app.routers import competitions as comp
 from app.routers import management
 from app.routers.auth import TenantContext, require_tenant_admin
@@ -181,7 +185,8 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_http(404, comp.competition_detail(draft_id, self.db, self.sheikh))
         self.assertNotIn(draft_id, [item["id"] for item in await comp.list_competitions(self.db, self.sheikh)])
         admin_only = {"create_competition", "update_competition", "change_status", "set_public_link",
-                      "add_participants", "remove_participant", "competition_students"}
+                      "add_participants", "remove_participant", "competition_students", "set_whatsapp",
+                      "send_whatsapp_now"}
         for route in comp.router.routes:
             params = python_inspect.signature(route.endpoint).parameters
             if route.endpoint.__name__ in admin_only:
@@ -298,6 +303,7 @@ class CompetitionMigrationTests(unittest.TestCase):
             connection.execute(Tahfiz.__table__.insert().values(id=1, name="Existing"))
             module = importlib.import_module("migrations.versions.20261125_37_competitions")
             photos = importlib.import_module("migrations.versions.20261126_38_competition_photos")
+            whatsapp = importlib.import_module("migrations.versions.20261129_40_competition_whatsapp")
             with Operations.context(MigrationContext.configure(connection)):
                 module.upgrade(); module.upgrade()
                 # A competition created before photos existed.
@@ -306,6 +312,7 @@ class CompetitionMigrationTests(unittest.TestCase):
                     " public_enabled, name_display, public_limit, version, created_at, updated_at) VALUES (1, 1, 'Existing', '',"
                     " '2026-11-01', '2026-11-30', 'active', 1, 0, 'short', 10, 1, '2026-11-01', '2026-11-01')"))
                 photos.upgrade(); photos.upgrade()
+                whatsapp.upgrade(); whatsapp.upgrade()
                 schema = inspect(connection)
                 for model in models:
                     self.assertEqual({c["name"] for c in schema.get_columns(model.__tablename__)},
@@ -313,8 +320,122 @@ class CompetitionMigrationTests(unittest.TestCase):
                 self.assertEqual(connection.scalar(select(Tahfiz.name)), "Existing")
                 # Existing competitions keep photos hidden after the upgrade.
                 self.assertEqual(connection.scalar(select(Competition.__table__.c.show_photos)), False)
+                # Existing competitions get no daily send and the default timezone.
+                self.assertEqual(connection.execute(select(Competition.__table__.c.whatsapp_group_id,
+                                                           Competition.__table__.c.whatsapp_timezone)).one(),
+                                 (None, "Africa/Cairo"))
+                whatsapp.downgrade()
+                self.assertNotIn("whatsapp_group_id", {c["name"] for c in inspect(connection).get_columns("competitions")})
                 photos.downgrade()
                 self.assertNotIn("show_photos", {c["name"] for c in inspect(connection).get_columns("competitions")})
                 module.downgrade()
                 self.assertFalse(names & set(inspect(connection).get_table_names()))
         engine.dispose()
+
+
+class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
+    """Daily standings image: settings, manual send, and the once-per-day scheduler."""
+
+    # Reuse the competition fixtures without re-running CompetitionTests' own tests.
+    create, detail, version, set_status = CompetitionTests.create, CompetitionTests.detail, CompetitionTests.version, CompetitionTests.set_status
+    active_with_roster, mark, assert_http = CompetitionTests.active_with_roster, CompetitionTests.mark, CompetitionTests.assert_http
+
+    def setUp(self):
+        CompetitionTests.setUp(self)
+        self.session.get(Tahfiz, 1).whatsend_enabled = True
+        self.session.commit()
+        self.now = datetime(2026, 11, 20, 8, 0, tzinfo=ZoneInfo("Africa/Cairo"))
+        for target in (comp, cw):
+            patcher = mock.patch.object(target, "competition_local_now", side_effect=lambda _c: self.now)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        sender = mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock)
+        self.sent = sender.start()
+        self.addCleanup(sender.stop)
+
+    async def configure(self, competition_id, group_id="group-1", send_time="09:00"):
+        return await comp.set_whatsapp(competition_id, comp.WhatsAppInput(group_id=group_id, send_time=send_time),
+                                       self.db, self.admin)
+
+    async def tick(self):
+        db = self.db
+
+        class TickAdapter(Adapter):
+            async def get(self, model, key, **_):
+                return self.session.get(model, key, populate_existing=True)
+
+        @asynccontextmanager
+        async def factory():
+            yield TickAdapter(self.session)
+
+        with mock.patch.object(cw, "async_session", factory):
+            await cw.whatsapp_tick()
+        self.session.expire_all()
+        return db
+
+    def test_settings_validate_time_and_timezone(self):
+        with self.assertRaises(ValidationError):
+            comp.WhatsAppInput(group_id="g", send_time="25:00")
+        with self.assertRaises(ValidationError):
+            comp.WhatsAppInput(group_id="g", send_time="09:00", timezone="Mars/Base")
+        self.assertIsNone(comp.WhatsAppInput(group_id="", send_time=None).group_id)
+
+    async def test_saving_after_todays_time_starts_tomorrow(self):
+        competition_id, _ = await self.active_with_roster()
+        data = await self.configure(competition_id, send_time="07:30")
+        self.assertEqual(data["whatsapp_group_id"], "group-1")
+        self.assertEqual(data["whatsapp_last_sent_on"], self.now.date())
+        data = await self.configure(competition_id, send_time="09:00")
+        self.assertIsNone(data["whatsapp_last_sent_on"])
+        self.assertNotIn("whatsapp_group_id", (await self.detail(competition_id, self.sheikh))["competition"])
+
+    async def test_scheduler_sends_once_per_day_after_the_send_time(self):
+        competition_id, ids = await self.active_with_roster()
+        await self.mark(competition_id, [ids[1]], TODAY)
+        await self.configure(competition_id, send_time="09:00")
+        await self.tick()
+        self.sent.assert_not_called()  # 08:00 is before the send time
+        self.now = self.now.replace(hour=9, minute=1)
+        await self.tick()
+        await self.tick()
+        self.sent.assert_awaited_once()
+        tahfiz, group_id, image, filename, caption, key = self.sent.await_args.args
+        self.assertEqual((tahfiz.id, group_id), (1, "group-1"))
+        self.assertTrue(image.startswith(b"\xff\xd8"))  # JPEG
+        self.assertIn("تحدي الفجر", caption)
+        self.assertEqual(key, f"zamzam-competition-{competition_id}-{TODAY}")
+        self.assertEqual(self.session.get(Competition, competition_id).whatsapp_last_sent_on, TODAY)
+        self.now = self.now + timedelta(days=1)
+        await self.tick()
+        self.assertEqual(self.sent.await_count, 2)
+
+    async def test_scheduler_records_failures_and_skips_inactive_competitions(self):
+        competition_id, _ = await self.active_with_roster()
+        await self.configure(competition_id, send_time="09:00")
+        self.now = self.now.replace(hour=10)
+        self.sent.side_effect = RuntimeError("down")
+        await self.tick()
+        competition = self.session.get(Competition, competition_id)
+        self.assertIn("down", competition.whatsapp_last_error)
+        self.assertEqual(competition.whatsapp_last_sent_on, TODAY)  # no retry storm into the group
+        self.sent.reset_mock(side_effect=True)
+        self.now = self.now + timedelta(days=1)
+        await self.set_status(competition_id, "ended")
+        await self.tick()
+        self.sent.assert_not_called()
+        outside = await self.create(start_date=START + timedelta(days=25))
+        await comp.add_participants(outside, comp.ParticipantsInput(student_ids=[1]), self.db, self.admin)
+        await self.set_status(outside, "active")
+        await self.configure(outside)
+        await self.tick()
+        self.sent.assert_not_called()  # before the competition starts
+
+    async def test_send_now_requires_a_group_and_reports_errors(self):
+        competition_id, _ = await self.active_with_roster()
+        await self.assert_http(409, comp.send_whatsapp_now(competition_id, self.db, self.admin))
+        await self.configure(competition_id)
+        self.assertEqual(await comp.send_whatsapp_now(competition_id, self.db, self.admin), {"ok": True})
+        self.sent.assert_awaited_once()
+        self.sent.side_effect = RuntimeError("boom")
+        await self.assert_http(502, comp.send_whatsapp_now(competition_id, self.db, self.admin))
+        await self.assert_http(404, comp.send_whatsapp_now(competition_id, self.db, self.other))

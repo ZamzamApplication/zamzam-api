@@ -1,4 +1,5 @@
 import asyncio
+import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from hashlib import sha256
 from base64 import urlsafe_b64encode
@@ -81,3 +82,26 @@ async def validate_whatsend_url(url: str) -> str:
         addresses = {str(literal)}
     _validate_resolved_addresses(addresses)
     return url
+
+
+def whatsend_media_url(api_url: str) -> str:
+    """WhatSend serves media sends next to text sends: .../api/send -> .../api/send/media."""
+    return api_url.rstrip("/") + "/media"
+
+
+async def send_whatsend_group_image(tahfiz: Tahfiz, group_id: str, image: bytes, filename: str,
+                                    caption: str = "", idempotency_key: str | None = None) -> None:
+    if not tahfiz.whatsend_enabled:
+        raise ValueError("تكامل واتساب غير مفعّل")
+    api_url, _, api_key = tenant_whatsend_config(tahfiz)
+    if not api_key:
+        raise RuntimeError("مفتاح WhatSend API غير مضبوط")
+    media_url = whatsend_media_url(api_url)
+    await validate_whatsend_url(media_url)
+    headers = {"Authorization": f"Bearer {api_key}"}
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
+    async with httpx.AsyncClient(timeout=60) as client:
+        resp = await client.post(media_url, headers=headers, data={"group_id": group_id, "caption": caption},
+                                 files={"file": (filename, image, "image/jpeg")})
+        resp.raise_for_status()

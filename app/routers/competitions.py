@@ -8,6 +8,7 @@ import json
 import secrets
 from datetime import date, timedelta
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -15,6 +16,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.competition_whatsapp import competition_local_now, send_competition_poster
 from app.config import settings
 from app.database import get_db
 from app.media import signed_media_url
@@ -102,6 +104,22 @@ class EntriesInput(StrictInput):
         return self
 
 
+class WhatsAppInput(StrictInput):
+    """Daily standings image; clearing group_id or send_time turns the daily send off."""
+    group_id: str | None = Field(default=None, max_length=255)
+    send_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    timezone: str = Field(default="Africa/Cairo", max_length=64)
+
+    @model_validator(mode="after")
+    def valid_timezone(self):
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Unknown timezone")
+        self.group_id = self.group_id or None
+        return self
+
+
 class PublicLinkInput(StrictInput):
     enabled: bool
     regenerate: bool = False
@@ -126,6 +144,13 @@ def competition_json(competition: Competition, include_link: bool) -> dict:
         "completion_threshold", "public_enabled", "name_display", "show_photos", "public_limit", "version", "updated_at")}
     if include_link:
         data["public_url"] = public_url(competition)
+        data.update({
+            "whatsapp_group_id": competition.whatsapp_group_id,
+            "whatsapp_send_time": competition.whatsapp_send_time,
+            "whatsapp_timezone": competition.whatsapp_timezone,
+            "whatsapp_last_sent_on": competition.whatsapp_last_sent_on,
+            "whatsapp_last_error": competition.whatsapp_last_error,
+        })
     return data
 
 
@@ -390,6 +415,48 @@ async def set_public_link(competition_id: int, body: PublicLinkInput, db: AsyncS
     audit(db, context, "public_link_changed", competition_id, enabled=body.enabled, regenerated=body.regenerate)
     await db.commit()
     return competition_json(competition, True)
+
+
+@router.put("/{competition_id}/whatsapp")
+async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSession = Depends(get_db),
+                       context: TenantContext = Depends(require_tenant_admin)):
+    competition = await lock_competition(db, context, competition_id, allow_ended=True)
+    changed = (competition.whatsapp_group_id, competition.whatsapp_send_time) != (body.group_id, body.send_time)
+    competition.whatsapp_group_id = body.group_id
+    competition.whatsapp_send_time = body.send_time
+    competition.whatsapp_timezone = body.timezone
+    if changed:
+        competition.whatsapp_last_error = None
+        # A time already passed today starts tomorrow, so saving never triggers a surprise post.
+        now = competition_local_now(competition)
+        if body.send_time and now.strftime("%H:%M") >= body.send_time:
+            competition.whatsapp_last_sent_on = now.date()
+        else:
+            competition.whatsapp_last_sent_on = None
+    audit(db, context, "whatsapp_changed", competition_id, group_id=body.group_id, send_time=body.send_time,
+          timezone=body.timezone)
+    await db.commit()
+    return competition_json(competition, True)
+
+
+@router.post("/{competition_id}/whatsapp/send")
+async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_db),
+                            context: TenantContext = Depends(require_tenant_admin)):
+    from app.routers.management import whatsend_error
+
+    competition = await get_competition(db, context, competition_id)
+    if not competition.whatsapp_group_id:
+        raise HTTPException(409, "اختر مجموعة واتساب أولاً")
+    tahfiz = await db.get(Tahfiz, context.tahfiz_id)
+    try:
+        await send_competition_poster(db, competition, tahfiz, competition_local_now(competition).date())
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    except Exception as exc:
+        raise HTTPException(502, f"تعذر الإرسال إلى واتساب: {whatsend_error(exc)}")
+    audit(db, context, "whatsapp_sent", competition_id, group_id=competition.whatsapp_group_id)
+    await db.commit()
+    return {"ok": True}
 
 
 @router.post("/{competition_id}/participants", status_code=201)

@@ -3,7 +3,7 @@ FROM python:3.12-slim
 WORKDIR /app
 
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gosu tzdata \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gosu tzdata libfribidi0 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system zamzam \
     && useradd --system --gid zamzam --home-dir /app zamzam
