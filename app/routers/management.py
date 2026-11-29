@@ -377,7 +377,9 @@ async def update_student_custom_field_values(
 @router.get("/student-categories")
 async def list_student_categories(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_permission("students.view")),
+    context: TenantContext = Depends(require_permission(
+        "students.view", "halaqat.manage", "competitions.manage", "registration.manage", "settings.manage", any_of=True,
+    )),
 ):
     rows = (await db.execute(select(StudentCategory).where(
         StudentCategory.tahfiz_id == context.tahfiz_id,
@@ -1117,7 +1119,7 @@ async def reorder_students(
 @router.get("/students")
 async def list_students(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_permission("students.view")),
+    context: TenantContext = Depends(require_permission("students.view", "halaqat.manage", any_of=True)),
 ):
     result = await db.execute(
         select(Student)

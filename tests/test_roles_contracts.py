@@ -155,6 +155,30 @@ class RoleContractTests(unittest.IsolatedAsyncioTestCase):
         for path in ("/sessions/all", "/students", "/roles", "/tahfiz/settings"):
             self.assertEqual((await self.client.get(path, headers=self.auditor)).status_code, 403, path)
 
+    async def test_finance_managers_edit_expense_categories_without_settings_access(self):
+        accountant = (await self.create_role("محاسب", ["finance.manage"])).json()["id"]
+        await self.set_roles(12, [accountant])
+        categories = [{"id": "rent", "label": "إيجار", "enabled": True}, {"id": "other", "label": "أخرى", "enabled": False}]
+        response = await self.client.put("/finance/expense-categories", headers=self.auditor, json={"expense_categories": categories})
+        self.assertEqual(response.status_code, 200, response.text)
+        settings = await self.client.get("/finance/settings", headers=self.auditor)
+        self.assertEqual([item["id"] for item in settings.json()["expense_categories"]][:1], ["rent"])
+        self.assertEqual((await self.client.get("/tahfiz/settings", headers=self.auditor)).status_code, 403)
+        disabled = [{"id": "rent", "label": "إيجار", "enabled": False}]
+        bad = await self.client.put("/finance/expense-categories", headers=self.auditor, json={"expense_categories": disabled})
+        self.assertEqual(bad.status_code, 400)
+        viewer = await self.client.put("/finance/expense-categories", headers=self.sheikh, json={"expense_categories": categories})
+        self.assertEqual(viewer.status_code, 403)
+
+    async def test_halaqat_managers_see_all_students_and_viewers_cannot_score(self):
+        manager = (await self.create_role("مشرف الحلقات", ["halaqat.manage"])).json()["id"]
+        await self.set_roles(11, [manager])
+        students = await self.client.get("/students", headers=self.sheikh)
+        self.assertEqual(students.status_code, 200)
+        self.assertEqual({row["id"] for row in students.json()}, {101, 102})
+        self.assertEqual((await self.client.get("/student-categories", headers=self.sheikh)).status_code, 200)
+        self.assertEqual((await self.client.post("/students", headers=self.sheikh, json={"name": "x"})).status_code, 403)
+
     async def test_multiple_roles_union_permissions_and_keep_student_scope(self):
         accountant = (await self.create_role("محاسب", ["finance.view"])).json()["id"]
         response = await self.set_roles(11, [self.system_ids["sheikh"], accountant])

@@ -326,3 +326,18 @@ class PermissionParityTests(unittest.TestCase):
         for key, route in api_routes():
             if key[1].startswith("/roles") and key != ("GET", "/roles/catalog"):
                 self.assertEqual(route_guard(route)[1], [(("staff.manage",), False)], key)
+
+
+class CompetitionScoringTests(unittest.IsolatedAsyncioTestCase):
+    async def test_viewers_without_score_permission_cannot_record_anyone(self):
+        from app.models import Tahfiz, User, UserRole
+        from app.routers.auth import TenantContext
+        from app.routers.competitions import markable_participant_ids
+
+        context = TenantContext(
+            user=User(id=1, username="v", password_hash="x", role=UserRole.sheikh),
+            tahfiz=Tahfiz(id=1, name="t"),
+            role=UserRole.sheikh,
+            permissions=frozenset({"competitions.view"}),
+        )
+        self.assertEqual(await markable_participant_ids(None, context, 1), set())

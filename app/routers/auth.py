@@ -195,7 +195,7 @@ class TenantContext:
     @property
     def restricts_sheikh_students(self) -> bool:
         """Members who cannot browse the student directory only see their sheikh's students."""
-        if self.tahfiz.restrict_sheikh_student_access is False or self.can("students.view"):
+        if self.tahfiz.restrict_sheikh_student_access is False or self.can_any("students.view", "halaqat.manage"):
             return False
         return self.sheikh_id is not None or "halaqat.record" in self.permissions
 

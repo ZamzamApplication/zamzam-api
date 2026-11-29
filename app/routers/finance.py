@@ -1,18 +1,20 @@
+import json
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AuditLog, Expense, Sheikh, Student, StudentSubscription, expense_category_options
+from app.models import AuditLog, Expense, Sheikh, Student, StudentSubscription, Tahfiz, expense_category_options
 from app.routers.auth import TenantContext, require_permission
 from app.routers.subscriptions import (
     ensure_current_subscription_records,
     monthly_period,
     reportable_subscription_condition,
 )
-from app.schemas import ExpenseRequest
+from app.schemas import ExpenseCategorySetting, ExpenseRequest
 from app.time import utcnow
 
 
@@ -35,6 +37,35 @@ async def finance_settings(
         "expense_categories": expense_category_options(context.tahfiz),
         "sheikhs": [{"id": sheikh_id, "name": name} for sheikh_id, name in sheikhs],
     }
+
+
+class ExpenseCategoriesUpdate(BaseModel):
+    expense_categories: list[ExpenseCategorySetting] = Field(min_length=1, max_length=30)
+
+
+@router.put("/expense-categories")
+async def update_expense_categories(
+    body: ExpenseCategoriesUpdate,
+    db: AsyncSession = Depends(get_db),
+    context: TenantContext = Depends(require_permission("finance.manage")),
+):
+    """Finance managers edit expense categories without needing tahfiz settings access."""
+    normalized = [category.model_dump() for category in body.expense_categories]
+    ids = [category["id"] for category in normalized]
+    if len(ids) != len(set(ids)) or not any(category["enabled"] for category in normalized):
+        raise HTTPException(status_code=400, detail={"code": "invalid_expense_categories"})
+    serialized = json.dumps(normalized, ensure_ascii=False)
+    tahfiz = await db.get(Tahfiz, context.tahfiz_id)
+    if tahfiz.expense_categories != serialized:
+        tahfiz.expense_categories = serialized
+        db.add(AuditLog(
+            actor_user_id=context.user.id,
+            tahfiz_id=context.tahfiz_id,
+            action="finance.categories_updated",
+            details=f"categories={len(normalized)}",
+        ))
+        await db.commit()
+    return {"expense_categories": expense_category_options(tahfiz)}
 
 
 def validate_period(period: date | None, context: TenantContext) -> tuple[date, date]:

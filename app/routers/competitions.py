@@ -236,6 +236,8 @@ async def load_roster(db, tahfiz_id, competition_id):
 
 async def markable_participant_ids(db, context, competition_id) -> set[int]:
     """Participants this user may record entries for (sheikhs: their own students only)."""
+    if not context.can("competitions.score"):
+        return set()
     query = select(CompetitionParticipant.id).where(
         CompetitionParticipant.competition_id == competition_id,
         CompetitionParticipant.tahfiz_id == context.tahfiz_id)
