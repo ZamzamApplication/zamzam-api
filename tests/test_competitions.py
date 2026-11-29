@@ -114,14 +114,15 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         return await comp.set_public_link(competition_id, comp.PublicLinkInput(
             enabled=True, regenerate=regenerate, expected_version=await self.version(competition_id)), self.db, self.admin)
 
-    async def test_bulk_roster_by_student_sheikh_and_category_skips_inactive_and_duplicates(self):
+    async def test_bulk_roster_by_student_sheikh_and_category_includes_every_status_and_skips_duplicates(self):
         competition_id = await self.create()
         result = await comp.add_participants(competition_id, comp.ParticipantsInput(sheikh_ids=[1], category_ids=[1]), self.db, self.admin)
         self.assertEqual(result, {"added": 3, "already_participating": 0})
         result = await comp.add_participants(competition_id, comp.ParticipantsInput(sheikh_ids=[2]), self.db, self.admin)
-        self.assertEqual(result, {"added": 1, "already_participating": 1})  # student 5 is discontinued
-        self.assertEqual({p["student_id"] for p in (await self.detail(competition_id))["participants"]}, {1, 2, 3, 4})
-        await self.assert_http(404, comp.add_participants(competition_id, comp.ParticipantsInput(student_ids=[5]), self.db, self.admin))
+        self.assertEqual(result, {"added": 2, "already_participating": 1})  # discontinued student 5 is included
+        self.assertEqual({p["student_id"] for p in (await self.detail(competition_id))["participants"]}, {1, 2, 3, 4, 5})
+        result = await comp.add_participants(competition_id, comp.ParticipantsInput(student_ids=[5]), self.db, self.admin)
+        self.assertEqual(result, {"added": 0, "already_participating": 1})
         await self.assert_http(404, comp.add_participants(competition_id, comp.ParticipantsInput(student_ids=[6]), self.db, self.admin))
         await self.assert_http(404, comp.add_participants(competition_id, comp.ParticipantsInput(sheikh_ids=[3]), self.db, self.admin))
 
@@ -131,7 +132,7 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_http(404, comp.add_participants(competition_id, comp.ParticipantsInput(student_ids=[1]), self.db, self.admin))
         await self.assert_http(404, self.mark(competition_id, [1], TODAY))
         self.assertEqual(await comp.list_competitions(self.db, self.admin), [])
-        self.assertEqual({s["id"] for s in await comp.competition_students(self.db, self.admin)}, {1, 2, 3, 4})
+        self.assertEqual({s["id"] for s in await comp.competition_students(self.db, self.admin)}, {1, 2, 3, 4, 5})
 
     async def test_entries_are_idempotent_and_respect_status_and_dates(self):
         competition_id = await self.create()

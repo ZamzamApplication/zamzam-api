@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.media import signed_media_url
-from app.models import (ACTIVE_STUDENT_STATUSES, AuditLog, Competition, CompetitionEntry, CompetitionParticipant,
+from app.models import (AuditLog, Competition, CompetitionEntry, CompetitionParticipant,
                         Sheikh, Student, StudentCategoryMembership, Tahfiz, TahfizStatus, UserRole)
 from app.routers.auth import TenantContext, get_tenant_context, require_tenant_admin, student_scope_clause
 from app.time import utcnow
@@ -232,10 +232,10 @@ async def list_competitions(db: AsyncSession = Depends(get_db), context: TenantC
 
 @router.get("/students")
 async def competition_students(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
-    """Roster candidates with the attributes used for bulk selection."""
+    """Roster candidates (every status, not only enrolled) with the attributes used for bulk selection."""
     rows = (await db.execute(select(Student, Sheikh.name).outerjoin(Sheikh,
         (Sheikh.id == Student.sheikh_id) & (Sheikh.tahfiz_id == context.tahfiz_id)).where(
-        Student.tahfiz_id == context.tahfiz_id, Student.status.in_(ACTIVE_STUDENT_STATUSES))
+        Student.tahfiz_id == context.tahfiz_id)
         .order_by(Student.name, Student.id))).all()
     memberships = (await db.execute(select(StudentCategoryMembership.student_id, StudentCategoryMembership.category_id)
                                     .where(StudentCategoryMembership.tahfiz_id == context.tahfiz_id))).all()
@@ -243,6 +243,7 @@ async def competition_students(db: AsyncSession = Depends(get_db), context: Tena
     for student_id, category_id in memberships:
         categories.setdefault(student_id, []).append(category_id)
     return [{"id": student.id, "name": student.name, "sheikh_id": student.sheikh_id, "sheikh_name": sheikh or "",
+             "status": student.status.value if student.status else "",
              "category_ids": categories.get(student.id, [])} for student, sheikh in rows]
 
 
@@ -395,7 +396,7 @@ async def set_public_link(competition_id: int, body: PublicLinkInput, db: AsyncS
 async def add_participants(competition_id: int, body: ParticipantsInput, db: AsyncSession = Depends(get_db),
                            context: TenantContext = Depends(require_tenant_admin)):
     await lock_competition(db, context, competition_id)
-    base = [Student.tahfiz_id == context.tahfiz_id, Student.status.in_(ACTIVE_STUDENT_STATUSES)]
+    base = [Student.tahfiz_id == context.tahfiz_id]
     selected: dict[int, Student] = {}
     if body.student_ids:
         students = (await db.execute(select(Student).where(*base, Student.id.in_(body.student_ids)))).scalars().all()
