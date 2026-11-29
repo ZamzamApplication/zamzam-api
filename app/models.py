@@ -635,6 +635,7 @@ class Student(Base):
     __tablename__ = "students"
     __table_args__ = (
         Index("ix_students_tahfiz_sheikh_status_order", "tahfiz_id", "sheikh_id", "status", "sort_order"),
+        UniqueConstraint("tahfiz_id", "client_request_id", name="uq_students_tenant_client_request"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -650,6 +651,8 @@ class Student(Base):
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     subscription_fee_override_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
     quran_progress_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Set by offline clients so a retried create returns the same student.
+    client_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     sheikh: Mapped[Sheikh | None] = relationship("Sheikh", back_populates="students")
     attendance_records: Mapped[list["Attendance"]] = relationship("Attendance", back_populates="student", cascade="all, delete-orphan")

@@ -383,6 +383,8 @@ class CreateStudentRequest(BaseModel):
     category_ids: list[int] = Field(default_factory=list, max_length=100)
     custom_field_values: dict[int, str | bool | int | float | None] = Field(default_factory=dict, max_length=100)
     quran_progress_enabled: bool = False
+    # Offline clients send a stable id so a retry never creates a duplicate.
+    client_request_id: str | None = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
     @field_validator("category_ids")
     @classmethod

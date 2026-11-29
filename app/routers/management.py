@@ -16,6 +16,7 @@ from starlette.background import BackgroundTask
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import delete as sa_delete, func, select, update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -1310,11 +1311,19 @@ async def create_student(
     db: AsyncSession = Depends(get_db),
     context: TenantContext = Depends(require_tenant_admin),
 ):
+    if body.client_request_id:
+        existing = await db.scalar(select(Student).where(
+            Student.tahfiz_id == context.tahfiz_id,
+            Student.client_request_id == body.client_request_id,
+        ))
+        if existing:
+            return {"id": existing.id, "name": existing.name, "replayed": True}
     if body.sheikh_id is not None:
         sheikh = await db.scalar(select(Sheikh).where(Sheikh.id == body.sheikh_id, Sheikh.tahfiz_id == context.tahfiz_id))
         if not sheikh:
             raise HTTPException(status_code=404, detail="Sheikh not found")
     student = Student(
+        client_request_id=body.client_request_id,
         name=body.name,
         phone=body.phone,
         student_id=body.student_id,
@@ -1344,7 +1353,20 @@ async def create_student(
     if context.tahfiz.subscriptions_enabled and student.status == StudentStatus.enrolled:
         await ensure_current_subscription_records(db, context)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if not body.client_request_id:
+            raise
+        # A concurrent retry of the same offline create won the race.
+        existing = await db.scalar(select(Student).where(
+            Student.tahfiz_id == context.tahfiz_id,
+            Student.client_request_id == body.client_request_id,
+        ))
+        if not existing:
+            raise
+        return {"id": existing.id, "name": existing.name, "replayed": True}
     await db.refresh(student)
     return {"id": student.id, "name": student.name}
 
