@@ -26,7 +26,7 @@ from app.routers.auth import (
     get_current_user_depends,
     pwd_context,
     record_rate_limit,
-    require_tenant_admin,
+    require_permission,
     set_web_session,
 )
 from app.schemas import CreateTahfizInvitationRequest, InvitationRegistrationRequest
@@ -99,7 +99,7 @@ async def validate_invitation_role(
 @router.get("/")
 async def list_invitations(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     rows = (await db.execute(
         select(TahfizInvitation, User.username, Sheikh.name)
@@ -119,7 +119,7 @@ async def list_invitations(
 async def create_invitation(
     body: CreateTahfizInvitationRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     role, sheikh = await validate_invitation_role(
         body.role,
@@ -342,7 +342,7 @@ async def accept_invitation(
 async def revoke_invitation(
     invitation_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     invitation = await db.scalar(select(TahfizInvitation).where(
         TahfizInvitation.id == invitation_id,
@@ -368,7 +368,7 @@ async def revoke_invitation(
 async def resend_invitation(
     invitation_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     invitation = await db.scalar(select(TahfizInvitation).where(
         TahfizInvitation.id == invitation_id,

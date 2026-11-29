@@ -9,7 +9,7 @@ from app.attendance_streaks import attendance_status_streak, threshold_alert_aft
 from app.database import get_db
 from app.time import utcnow
 from app.models import Attendance, AttendanceBatchOperation, AuditLog, Session, Sheikh, Student, attendance_status_options
-from app.routers.auth import TenantContext, attendance_student_scope_clause, get_tenant_context
+from app.routers.auth import TenantContext, attendance_student_scope_clause, require_permission
 from app.schemas import AttendanceBatchRequest, UpdateAttendanceRequest, UpsertAttendanceRequest
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
@@ -20,7 +20,7 @@ async def update_attendance(
     attendance_id: int,
     body: UpdateAttendanceRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record")),
 ):
     if context.restricts_attendance_students and body.sheikh_id is not None and body.sheikh_id != context.sheikh_id:
         raise HTTPException(status_code=404, detail="Sheikh not found")
@@ -85,7 +85,7 @@ async def update_attendance(
 async def upsert_attendance(
     body: UpsertAttendanceRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record")),
 ):
     if context.restricts_attendance_students and body.sheikh_id is not None and body.sheikh_id != context.sheikh_id:
         raise HTTPException(status_code=404, detail="Sheikh not found")
@@ -173,7 +173,7 @@ async def batch_attendance(
     body: AttendanceBatchRequest,
     idempotency_key: str = Header(alias="Idempotency-Key", min_length=8, max_length=100),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record")),
 ):
     existing_operation = await db.scalar(select(AttendanceBatchOperation).where(
         AttendanceBatchOperation.tahfiz_id == context.tahfiz_id,

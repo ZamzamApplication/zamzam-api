@@ -7,8 +7,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AuditLog, Expense, Sheikh, Student, StudentStatus, StudentSubscription, User, UserRole
-from app.routers.auth import TenantContext, require_finance_access, require_tenant_admin
+from app.models import AuditLog, Expense, Sheikh, Student, StudentStatus, StudentSubscription, User
+from app.routers.auth import TenantContext, require_permission
 from app.schemas import (
     BulkSubscriptionAmountRequest,
     BulkSubscriptionPaymentRequest,
@@ -176,7 +176,7 @@ async def ensure_subscription_records(
 async def generate_past_month(
     period: date = Query(...),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     start, end = validate_period(period, context)
     current_start, _ = monthly_period(date.today(), context.tahfiz.month_start_day)
@@ -265,7 +265,7 @@ def validate_period(period: date | None, context: TenantContext) -> tuple[date, 
 
 
 @router.get("/settings")
-async def get_settings(context: TenantContext = Depends(require_finance_access)):
+async def get_settings(context: TenantContext = Depends(require_permission("finance.view"))):
     return serialize_settings(context)
 
 
@@ -273,7 +273,7 @@ async def get_settings(context: TenantContext = Depends(require_finance_access))
 async def update_settings(
     body: SubscriptionSettingsRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     tahfiz = context.tahfiz
     next_fee = body.default_monthly_fee_minor
@@ -326,7 +326,7 @@ async def update_student_fee(
     student_id: int,
     body: StudentSubscriptionOverrideRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     student = (await db.execute(select(Student).where(
         Student.id == student_id,
@@ -353,7 +353,7 @@ async def update_student_fee(
 async def student_current(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_finance_access),
+    context: TenantContext = Depends(require_permission("finance.view")),
 ):
     student = (await db.execute(select(Student).where(
         Student.id == student_id,
@@ -363,7 +363,7 @@ async def student_current(
         raise HTTPException(status_code=404, detail="Student not found")
     if student.status != StudentStatus.enrolled:
         raise HTTPException(status_code=409, detail={"code": "student_not_enrolled"})
-    if context.tahfiz.subscriptions_enabled and getattr(context, "effective_role", context.user.role) != UserRole.auditor:
+    if context.tahfiz.subscriptions_enabled and context.can("finance.manage"):
         await ensure_current_subscription_records(db, context)
         await db.commit()
     start, _ = monthly_period(date.today(), context.tahfiz.month_start_day)
@@ -393,11 +393,11 @@ async def list_months(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_finance_access),
+    context: TenantContext = Depends(require_permission("finance.view")),
 ):
     start, _ = validate_period(period, context)
     current_start, _ = monthly_period(date.today(), context.tahfiz.month_start_day)
-    if start == current_start and context.tahfiz.subscriptions_enabled and getattr(context, "effective_role", context.user.role) != UserRole.auditor:
+    if start == current_start and context.tahfiz.subscriptions_enabled and context.can("finance.manage"):
         await ensure_current_subscription_records(db, context)
         await db.commit()
     statement = filtered_statement(context, start, paid, sheikh_id, student_id, search)
@@ -425,7 +425,7 @@ async def list_months(
 async def bulk_mark_paid(
     body: BulkSubscriptionPaymentRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     if body.payment_date > date.today():
         raise HTTPException(status_code=400, detail={"code": "future_payment_date"})
@@ -478,7 +478,7 @@ async def bulk_mark_paid(
 async def bulk_correct_amount(
     body: BulkSubscriptionAmountRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     period_start, _ = validate_period(body.period, context)
     current_start, _ = monthly_period(date.today(), context.tahfiz.month_start_day)
@@ -522,7 +522,7 @@ async def update_month_amount(
     record_id: int,
     body: SubscriptionAmountRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     record = await tenant_record(db, context, record_id)
     if record.is_paid:
@@ -568,7 +568,7 @@ async def mark_paid(
     record_id: int,
     body: SubscriptionPaymentRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     if body.payment_date > date.today():
         raise HTTPException(status_code=400, detail={"code": "future_payment_date"})
@@ -608,7 +608,7 @@ async def mark_paid(
 async def mark_unpaid(
     record_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     record = await tenant_record(db, context, record_id)
     if not record.is_paid:
@@ -643,7 +643,7 @@ async def mark_unpaid(
 async def get_receipt(
     record_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_finance_access),
+    context: TenantContext = Depends(require_permission("finance.view")),
 ):
     record = await tenant_record(db, context, record_id)
     if not record.is_paid:
@@ -664,7 +664,7 @@ async def export_records(
     student_id: int | None = Query(default=None),
     search: str | None = Query(default=None, max_length=100),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_finance_access),
+    context: TenantContext = Depends(require_permission("finance.view")),
 ):
     start, _ = validate_period(period, context)
     statement = filtered_statement(context, start, paid, sheikh_id, student_id, search)

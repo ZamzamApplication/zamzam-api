@@ -134,7 +134,7 @@ class SheikhReportContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_selected_sheikh_does_not_replace_assigned_student_scope(self):
         context = make_context(8)
-        context = replace(context, role=UserRole.sheikh, sheikh_id=19)
+        context = replace(context, role=UserRole.sheikh, sheikh_id=19, permissions=None, holds_admin_role=None)
         context.tahfiz.progress_tracking_enabled = True
         for endpoint in (circle_attendance_rate, circle_student_stats, progress_report):
             with self.subTest(endpoint=endpoint.__name__):

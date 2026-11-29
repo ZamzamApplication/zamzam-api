@@ -1,14 +1,14 @@
 import importlib
 import json
 import unittest
-from types import SimpleNamespace
 
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect, text
 
-from app.models import StudentCustomField, UserRole
+from app.models import StudentCustomField, Tahfiz, User, UserRole
+from app.routers.auth import TenantContext
 from app.routers.management import (
     can_create_student_custom_fields,
     normalize_student_custom_value,
@@ -52,19 +52,23 @@ class StudentCustomFieldContractTests(unittest.TestCase):
             StudentCustomFieldRequest(name="المستوى", field_type="select", options=[])
 
     def test_sheikh_creation_respects_tahfiz_setting(self):
-        enabled = SimpleNamespace(
-            effective_role=UserRole.sheikh,
-            tahfiz=SimpleNamespace(sheikh_custom_fields_enabled=True),
-        )
-        disabled = SimpleNamespace(
-            effective_role=UserRole.sheikh,
-            tahfiz=SimpleNamespace(sheikh_custom_fields_enabled=False),
-        )
-        self.assertTrue(can_create_student_custom_fields(enabled))
-        self.assertFalse(can_create_student_custom_fields(disabled))
+        def context(role, enabled):
+            return TenantContext(
+                user=User(id=9, username="u", password_hash="x", role=role),
+                tahfiz=Tahfiz(id=1, name="t", sheikh_custom_fields_enabled=enabled),
+                role=role,
+            )
+        self.assertTrue(can_create_student_custom_fields(context(UserRole.sheikh, True)))
+        self.assertFalse(can_create_student_custom_fields(context(UserRole.sheikh, False)))
+        self.assertTrue(can_create_student_custom_fields(context(UserRole.admin, False)))
+        self.assertFalse(can_create_student_custom_fields(context(UserRole.auditor, True)))
 
     def test_field_serialization_keeps_stable_id_and_creator_permissions(self):
-        context = SimpleNamespace(effective_role=UserRole.sheikh, user=SimpleNamespace(id=9))
+        context = TenantContext(
+            user=User(id=9, username="u", password_hash="x", role=UserRole.sheikh),
+            tahfiz=Tahfiz(id=1, name="t"),
+            role=UserRole.sheikh,
+        )
         result = serialize_student_custom_field(field("select", options=["أ", "ب"]), context)
         self.assertEqual(result["id"], 7)
         self.assertEqual(result["options"], ["أ", "ب"])

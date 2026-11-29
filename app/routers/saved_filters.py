@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AuditLog, SavedFilter, UserRole
+from app.models import AuditLog, SavedFilter
 from app.routers.auth import TenantContext, get_tenant_context
 from app.schemas import CreateSavedFilterRequest, UpdateSavedFilterRequest
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/saved-filters", tags=["saved-filters"])
 def serialize_filter(saved_filter: SavedFilter, context: TenantContext) -> dict:
     can_manage = (
         saved_filter.user_id == context.user.id
-        or context.effective_role in (UserRole.admin, UserRole.super_admin)
+        or context.can("settings.manage")
     )
     return {
         "id": saved_filter.id,
@@ -70,7 +70,7 @@ async def update_saved_filter(
     sf = result.scalar_one_or_none()
     if not sf:
         raise HTTPException(status_code=404, detail="Saved filter not found")
-    if sf.user_id != context.user.id and context.effective_role not in (UserRole.admin, UserRole.super_admin):
+    if sf.user_id != context.user.id and not context.can("settings.manage"):
         raise HTTPException(status_code=403, detail="Only the creator or an admin can edit this filter")
 
     if body.name is not None:
@@ -96,7 +96,7 @@ async def delete_saved_filter(
     sf = result.scalar_one_or_none()
     if not sf:
         raise HTTPException(status_code=404, detail="Saved filter not found")
-    if sf.user_id != context.user.id and context.effective_role not in (UserRole.admin, UserRole.super_admin):
+    if sf.user_id != context.user.id and not context.can("settings.manage"):
         raise HTTPException(status_code=403, detail="Only the creator or an admin can delete this filter")
 
     db.add(AuditLog(

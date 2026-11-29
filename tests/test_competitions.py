@@ -21,7 +21,7 @@ from app.models import (AuditLog, Competition, CompetitionEntry, CompetitionPart
 from app import competition_whatsapp as cw
 from app.routers import competitions as comp
 from app.routers import management
-from app.routers.auth import TenantContext, require_tenant_admin
+from app.routers.auth import TenantContext, require_permission
 from tests.test_finance_history_and_custom_progress import AsyncSessionAdapter
 
 START = date(2026, 11, 1)
@@ -190,13 +190,17 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         for route in comp.router.routes:
             params = python_inspect.signature(route.endpoint).parameters
             if route.endpoint.__name__ in admin_only:
-                self.assertIs(params["context"].default.dependency, require_tenant_admin)
+                self.assertIs(params["context"].default.dependency, require_permission("competitions.manage"))
             elif route.endpoint.__name__ == "public_leaderboard":
                 self.assertNotIn("context", params)
+            elif route.endpoint.__name__ == "record_entries":
+                self.assertIs(params["context"].default.dependency, require_permission("competitions.score"))
             else:
-                self.assertIs(params["context"].default.dependency, comp.require_competition_staff)
-        with self.assertRaises(HTTPException):
-            await comp.require_competition_staff(TenantContext(user=self.admin.user, tahfiz=self.admin.tahfiz, role=UserRole.auditor))
+                self.assertIs(params["context"].default.dependency, require_permission("competitions.view"))
+        for permission in ("competitions.view", "competitions.score"):
+            await require_permission(permission)(self.sheikh)
+            with self.assertRaises(HTTPException):
+                await require_permission(permission)(TenantContext(user=self.admin.user, tahfiz=self.admin.tahfiz, role=UserRole.auditor))
 
     async def test_public_leaderboard_privacy_limits_and_link_lifecycle(self):
         competition_id, ids = await self.active_with_roster(public_limit=1)

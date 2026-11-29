@@ -21,8 +21,8 @@ from app.config import settings
 from app.database import get_db
 from app.media import signed_media_url
 from app.models import (AuditLog, Competition, CompetitionEntry, CompetitionParticipant,
-                        Sheikh, Student, StudentCategoryMembership, Tahfiz, TahfizStatus, UserRole)
-from app.routers.auth import TenantContext, get_tenant_context, require_tenant_admin, student_scope_clause
+                        Sheikh, Student, StudentCategoryMembership, Tahfiz, TahfizStatus)
+from app.routers.auth import TenantContext, require_permission, student_scope_clause
 from app.time import utcnow
 
 router = APIRouter(prefix="/competitions", tags=["competitions"])
@@ -37,14 +37,9 @@ STATUS_TRANSITIONS = {
 }
 
 
-async def require_competition_staff(context: TenantContext = Depends(get_tenant_context)) -> TenantContext:
-    if context.effective_role not in (UserRole.admin, UserRole.super_admin, UserRole.sheikh):
-        raise HTTPException(status_code=403, detail="Competition staff access required")
-    return context
-
-
 def is_admin(context: TenantContext) -> bool:
-    return context.effective_role in (UserRole.admin, UserRole.super_admin)
+    """Competition managers see drafts and admin-only fields."""
+    return context.can("competitions.manage")
 
 
 class StrictInput(BaseModel):
@@ -250,7 +245,7 @@ async def markable_participant_ids(db, context, competition_id) -> set[int]:
 
 
 @router.get("")
-async def list_competitions(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_competition_staff)):
+async def list_competitions(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("competitions.view"))):
     competitions = (await db.execute(select(Competition).where(Competition.tahfiz_id == context.tahfiz_id)
                                      .order_by(Competition.start_date.desc(), Competition.id.desc()))).scalars().all()
     counts = dict((await db.execute(select(CompetitionParticipant.competition_id, func.count()).where(
@@ -261,7 +256,7 @@ async def list_competitions(db: AsyncSession = Depends(get_db), context: TenantC
 
 
 @router.get("/students")
-async def competition_students(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def competition_students(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("competitions.manage"))):
     """Roster candidates (every status, not only enrolled) with the attributes used for bulk selection."""
     rows = (await db.execute(select(Student, Sheikh.name).outerjoin(Sheikh,
         (Sheikh.id == Student.sheikh_id) & (Sheikh.tahfiz_id == context.tahfiz_id)).where(
@@ -319,7 +314,7 @@ async def public_leaderboard(token: str, db: AsyncSession = Depends(get_db)):
 
 @router.get("/student/{student_id}")
 async def student_competitions(student_id: int, on: date | None = None, db: AsyncSession = Depends(get_db),
-                               context: TenantContext = Depends(require_competition_staff)):
+                               context: TenantContext = Depends(require_permission("competitions.view"))):
     """Active competitions for one student, for the student page's quick check-in card."""
     student = await db.scalar(select(Student).where(Student.id == student_id, student_scope_clause(context)))
     if student is None:
@@ -344,7 +339,7 @@ async def student_competitions(student_id: int, on: date | None = None, db: Asyn
 
 @router.post("", status_code=201)
 async def create_competition(body: CompetitionInput, db: AsyncSession = Depends(get_db),
-                             context: TenantContext = Depends(require_tenant_admin)):
+                             context: TenantContext = Depends(require_permission("competitions.manage"))):
     competition = Competition(tahfiz_id=context.tahfiz_id, created_by_id=context.user.id, **body.model_dump())
     db.add(competition)
     await db.flush()
@@ -356,7 +351,7 @@ async def create_competition(body: CompetitionInput, db: AsyncSession = Depends(
 
 @router.get("/{competition_id}")
 async def competition_detail(competition_id: int, db: AsyncSession = Depends(get_db),
-                             context: TenantContext = Depends(require_competition_staff)):
+                             context: TenantContext = Depends(require_permission("competitions.view"))):
     competition = await get_competition(db, context, competition_id)
     if competition.status == "draft" and not is_admin(context):
         raise HTTPException(404, "المسابقة غير موجودة")
@@ -373,7 +368,7 @@ async def competition_detail(competition_id: int, db: AsyncSession = Depends(get
 
 @router.put("/{competition_id}")
 async def update_competition(competition_id: int, body: CompetitionUpdateInput, db: AsyncSession = Depends(get_db),
-                             context: TenantContext = Depends(require_tenant_admin)):
+                             context: TenantContext = Depends(require_permission("competitions.manage"))):
     competition = await lock_competition(db, context, competition_id, body.expected_version)
     outside = await db.scalar(select(func.count()).select_from(CompetitionEntry).where(
         CompetitionEntry.competition_id == competition_id, CompetitionEntry.tahfiz_id == context.tahfiz_id,
@@ -396,7 +391,7 @@ async def update_competition(competition_id: int, body: CompetitionUpdateInput, 
 
 @router.patch("/{competition_id}/status")
 async def change_status(competition_id: int, body: StatusInput, db: AsyncSession = Depends(get_db),
-                        context: TenantContext = Depends(require_tenant_admin)):
+                        context: TenantContext = Depends(require_permission("competitions.manage"))):
     competition = await lock_competition(db, context, competition_id, body.expected_version, allow_ended=True)
     previous = competition.status
     if body.status not in STATUS_TRANSITIONS[previous]:
@@ -412,7 +407,7 @@ async def change_status(competition_id: int, body: StatusInput, db: AsyncSession
 
 @router.post("/{competition_id}/public-link")
 async def set_public_link(competition_id: int, body: PublicLinkInput, db: AsyncSession = Depends(get_db),
-                          context: TenantContext = Depends(require_tenant_admin)):
+                          context: TenantContext = Depends(require_permission("competitions.manage"))):
     competition = await lock_competition(db, context, competition_id, body.expected_version, allow_ended=True)
     if body.enabled and (body.regenerate or not competition.public_token):
         competition.public_token = secrets.token_urlsafe(32)
@@ -424,7 +419,7 @@ async def set_public_link(competition_id: int, body: PublicLinkInput, db: AsyncS
 
 @router.put("/{competition_id}/whatsapp")
 async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSession = Depends(get_db),
-                       context: TenantContext = Depends(require_tenant_admin)):
+                       context: TenantContext = Depends(require_permission("competitions.manage"))):
     competition = await lock_competition(db, context, competition_id, allow_ended=True)
     changed = (competition.whatsapp_group_id, competition.whatsapp_send_time) != (body.group_id, body.send_time)
     competition.whatsapp_group_id = body.group_id
@@ -447,7 +442,7 @@ async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSessio
 
 @router.post("/{competition_id}/whatsapp/send")
 async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_db),
-                            context: TenantContext = Depends(require_tenant_admin)):
+                            context: TenantContext = Depends(require_permission("competitions.manage"))):
     from app.routers.management import whatsend_error
 
     competition = await get_competition(db, context, competition_id)
@@ -467,7 +462,7 @@ async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_
 
 @router.post("/{competition_id}/participants", status_code=201)
 async def add_participants(competition_id: int, body: ParticipantsInput, db: AsyncSession = Depends(get_db),
-                           context: TenantContext = Depends(require_tenant_admin)):
+                           context: TenantContext = Depends(require_permission("competitions.manage"))):
     await lock_competition(db, context, competition_id)
     base = [Student.tahfiz_id == context.tahfiz_id]
     selected: dict[int, Student] = {}
@@ -505,7 +500,7 @@ async def add_participants(competition_id: int, body: ParticipantsInput, db: Asy
 
 @router.delete("/{competition_id}/participants/{participant_id}")
 async def remove_participant(competition_id: int, participant_id: int, db: AsyncSession = Depends(get_db),
-                             context: TenantContext = Depends(require_tenant_admin)):
+                             context: TenantContext = Depends(require_permission("competitions.manage"))):
     await lock_competition(db, context, competition_id)
     participant = await db.scalar(select(CompetitionParticipant).where(
         CompetitionParticipant.id == participant_id, CompetitionParticipant.competition_id == competition_id,
@@ -523,7 +518,7 @@ async def remove_participant(competition_id: int, participant_id: int, db: Async
 
 @router.post("/{competition_id}/entries")
 async def record_entries(competition_id: int, body: EntriesInput, db: AsyncSession = Depends(get_db),
-                         context: TenantContext = Depends(require_competition_staff)):
+                         context: TenantContext = Depends(require_permission("competitions.score"))):
     """Bulk mark (done=true) or unmark (done=false) a day for many participants. Idempotent."""
     competition = await get_competition(db, context, competition_id)
     if competition.status != "active":

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import AuditLog, User
-from app.routers.auth import TenantContext, require_tenant_admin
+from app.routers.auth import TenantContext, require_permission
 from app.schemas import AuditLogPageOut
 
 
@@ -35,7 +35,7 @@ async def list_audit_logs(
     date_to: date | None = Query(default=None),
     query: str | None = Query(default=None, max_length=100),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("audit.view")),
 ):
     if date_from is not None and date_to is not None and date_from > date_to:
         raise HTTPException(status_code=400, detail={

@@ -595,6 +595,55 @@ class UserTahfizMembership(Base):
     sheikh: Mapped[Sheikh | None] = relationship("Sheikh")
 
 
+class TahfizRole(Base):
+    """A named, per-tahfiz bundle of permissions (see app.permissions)."""
+
+    __tablename__ = "tahfiz_roles"
+    __table_args__ = (
+        UniqueConstraint("tahfiz_id", "name", name="uq_tahfiz_role_name"),
+        UniqueConstraint("tahfiz_id", "system_key", name="uq_tahfiz_role_system_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tahfiz_id: Mapped[int] = mapped_column(Integer, ForeignKey("tahfiz.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(60), nullable=False)
+    permissions: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    system_key: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    created_by_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    @property
+    def permission_list(self) -> list[str]:
+        try:
+            value = json.loads(self.permissions or "[]")
+        except (TypeError, ValueError):
+            return []
+        return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+class MembershipRole(Base):
+    __tablename__ = "membership_roles"
+
+    membership_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("user_tahfiz_memberships.id", ondelete="CASCADE"), primary_key=True
+    )
+    tahfiz_role_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tahfiz_roles.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+
+
+class InvitationRole(Base):
+    __tablename__ = "invitation_roles"
+
+    invitation_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tahfiz_invitations.id", ondelete="CASCADE"), primary_key=True
+    )
+    tahfiz_role_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tahfiz_roles.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+
+
 class TahfizInvitation(Base):
     __tablename__ = "tahfiz_invitations"
     __table_args__ = (

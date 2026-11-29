@@ -25,7 +25,7 @@ from app.models import (
     WardIncrementUnit,
     progress_category_options,
 )
-from app.routers.auth import TenantContext, attendance_student_scope_clause, get_tenant_context, require_tenant_admin, student_scope_clause
+from app.routers.auth import TenantContext, attendance_student_scope_clause, require_permission, student_scope_clause
 from app.schemas import (
     QuranProgressItem,
     CreateStudentGoalRequest,
@@ -224,7 +224,7 @@ def plan_suggestion(plan: StudentQuranPlan) -> dict:
 async def student_quran_plans(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view", "students.view", any_of=True)),
 ):
     ensure_enabled(context)
     student = await db.scalar(select(Student).where(
@@ -253,7 +253,7 @@ async def update_student_quran_plans(
     student_id: int,
     body: StudentQuranPlansRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     ensure_enabled(context)
     student = await db.scalar(select(Student).where(
@@ -328,7 +328,7 @@ async def update_student_quran_plans(
 async def session_progress(
     session_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view")),
 ):
     session = await db.scalar(select(Session).where(
         Session.id == session_id,
@@ -408,7 +408,7 @@ async def save_session_progress(
     session_id: int,
     body: QuranProgressBatchRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record")),
 ):
     ensure_enabled(context)
     session = await db.scalar(select(Session).where(
@@ -583,7 +583,7 @@ async def save_session_progress(
 async def student_progress(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view", "students.view", any_of=True)),
 ):
     if not context.tahfiz.progress_tracking_enabled:
         return {"enabled": False, "entries": [], "goals": [], "average_quality": 0, "trend": [], "revisions": []}
@@ -663,7 +663,7 @@ async def create_student_goal(
     student_id: int,
     body: CreateStudentGoalRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record")),
 ):
     ensure_enabled(context)
     student = await db.scalar(select(Student.id).where(
@@ -698,7 +698,7 @@ async def update_student_goal(
     goal_id: int,
     body: UpdateStudentGoalRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record")),
 ):
     ensure_enabled(context)
     if not await db.scalar(select(Student.id).where(
@@ -733,7 +733,7 @@ async def progress_report(
     date_to: date | None = Query(default=None),
     sheikh_id: int | None = None,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("reports.view")),
 ):
     if not context.tahfiz.progress_tracking_enabled:
         return {"enabled": False, "students": [], "category_totals": {}}

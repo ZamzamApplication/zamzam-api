@@ -19,14 +19,13 @@ from app.models import (
     StudentStatus,
     StudentSubscription,
     StudentWarning,
-    UserRole,
     attendance_status_color_options,
     absent_status_option,
     attendance_status_options,
     excel_export_template_options,
     present_status_option,
 )
-from app.routers.auth import TenantContext, get_tenant_context, student_scope_clause
+from app.routers.auth import TenantContext, require_permission, student_scope_clause
 from app.routers.subscriptions import monthly_period
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -82,7 +81,7 @@ def attendance_report_metrics(counts, tahfiz) -> dict:
 @router.get("/dashboard-summary")
 async def dashboard_summary(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view")),
 ):
     tahfiz_id = context.tahfiz_id
     sheikh_count_query = select(func.count(Sheikh.id)).where(Sheikh.tahfiz_id == tahfiz_id)
@@ -117,7 +116,7 @@ async def dashboard_summary(
 @router.get("/circles")
 async def list_circles(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("reports.view")),
 ):
     return [
         {
@@ -143,7 +142,7 @@ async def circle_attendance_rate(
     date_to: date | None = Query(default=None),
     sheikh_id: int | None = None,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("reports.view")),
 ):
     from collections import Counter
 
@@ -212,7 +211,7 @@ async def circle_student_stats(
     date_to: date | None = Query(default=None),
     sheikh_id: int | None = None,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("reports.view")),
 ):
     if circle_id != context.tahfiz_id:
         raise HTTPException(status_code=404, detail="Tahfiz not found")
@@ -276,7 +275,7 @@ async def circle_student_stats(
 async def student_streak(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view", "reports.view", any_of=True)),
 ):
     student = await db.scalar(select(Student.id).where(
         Student.id == student_id,
@@ -350,7 +349,7 @@ async def attendance_grid(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("reports.view")),
 ):
     if context.restricts_sheikh_students:
         if sheikh_id is not None and sheikh_id != context.sheikh_id:
@@ -458,7 +457,7 @@ async def attendance_grid(
     warning_counts = dict(warning_count_result.all())
 
     subscription_amounts: dict[int, int] = {}
-    if context.effective_role in (UserRole.admin, UserRole.super_admin):
+    if context.can("finance.view"):
         reference_date = date_from or (sessions[0].date if sessions else date.today())
         subscription_period, _ = monthly_period(reference_date, context.tahfiz.month_start_day)
         subscription_amounts = dict((await db.execute(select(
@@ -510,7 +509,7 @@ async def attendance_grid(
             "sheikh_name": student.sheikh.name if student.sheikh else None,
             "next_warning_number": next_warning_number,
             "remaining_warnings": max(max_warnings - next_warning_number, 0),
-            **({"subscription_amount_minor": subscription_amounts.get(sid)} if context.effective_role in (UserRole.admin, UserRole.super_admin) else {}),
+            **({"subscription_amount_minor": subscription_amounts.get(sid)} if context.can("finance.view") else {}),
             "quran_progress_ranges": quran_progress_ranges.get(sid, {}),
             "custom_field_values": custom_values.get(sid, {}),
             "records": records,

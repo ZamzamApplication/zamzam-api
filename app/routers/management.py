@@ -71,7 +71,7 @@ from app.models import (
     expense_category_options,
     excused_absence_reset_status_options,
 )
-from app.routers.auth import TenantContext, get_tenant_context, pwd_context, require_super_admin, require_tenant_admin, student_scope_clause
+from app.routers.auth import TenantContext, get_tenant_context, pwd_context, require_super_admin, require_permission, student_scope_clause
 from app.routers.subscriptions import (
     ensure_current_subscription_records,
     monthly_period,
@@ -151,7 +151,7 @@ def serialize_student_custom_field(field: StudentCustomField, context: TenantCon
         options = json.loads(field.options or "[]")
     except (TypeError, json.JSONDecodeError):
         options = []
-    is_admin = context.effective_role in (UserRole.admin, UserRole.super_admin)
+    is_admin = context.can("students.manage")
     return {
         "id": field.id,
         "name": field.name,
@@ -167,8 +167,8 @@ def serialize_student_custom_field(field: StudentCustomField, context: TenantCon
 
 def can_create_student_custom_fields(context: TenantContext) -> bool:
     return (
-        context.effective_role in (UserRole.admin, UserRole.super_admin)
-        or (context.effective_role == UserRole.sheikh and context.tahfiz.sheikh_custom_fields_enabled is True)
+        context.can("students.manage")
+        or (context.can("halaqat.record") and context.tahfiz.sheikh_custom_fields_enabled is True)
     )
 
 
@@ -266,7 +266,7 @@ async def apply_student_custom_field_values(
 async def list_student_custom_fields(
     include_inactive: bool = False,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view", "students.view", any_of=True)),
 ):
     query = select(StudentCustomField).where(StudentCustomField.tahfiz_id == context.tahfiz_id)
     if not include_inactive:
@@ -282,7 +282,7 @@ async def list_student_custom_fields(
 async def create_student_custom_field(
     body: StudentCustomFieldRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record", "students.manage", any_of=True)),
 ):
     if not can_create_student_custom_fields(context):
         raise HTTPException(status_code=403, detail="Custom field creation is disabled")
@@ -316,12 +316,12 @@ async def update_student_custom_field(
     field_id: int,
     body: UpdateStudentCustomFieldRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record", "students.manage", any_of=True)),
 ):
     field = await db.scalar(select(StudentCustomField).where(StudentCustomField.id == field_id, StudentCustomField.tahfiz_id == context.tahfiz_id))
     if not field:
         raise HTTPException(status_code=404, detail="Student custom field not found")
-    if context.effective_role not in (UserRole.admin, UserRole.super_admin) and field.created_by_user_id != context.user.id:
+    if not context.can("students.manage") and field.created_by_user_id != context.user.id:
         raise HTTPException(status_code=403, detail="Not allowed to edit this custom field")
     duplicate = await db.scalar(select(StudentCustomField.id).where(
         StudentCustomField.tahfiz_id == context.tahfiz_id,
@@ -353,7 +353,7 @@ async def update_student_custom_field_values(
     student_id: int,
     body: UpdateStudentCustomFieldValuesRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record", "students.manage", any_of=True)),
 ):
     student = await db.scalar(select(Student).where(Student.id == student_id, student_scope_clause(context)))
     if not student:
@@ -369,7 +369,7 @@ async def update_student_custom_field_values(
 @router.get("/student-categories")
 async def list_student_categories(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.view", "halaqat.view", any_of=True)),
 ):
     rows = (await db.execute(select(StudentCategory).where(
         StudentCategory.tahfiz_id == context.tahfiz_id,
@@ -391,7 +391,7 @@ async def list_student_categories(
 async def create_student_category(
     body: StudentCategoryRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     existing = await db.scalar(select(StudentCategory.id).where(
         StudentCategory.tahfiz_id == context.tahfiz_id,
@@ -417,7 +417,7 @@ async def update_student_category(
     category_id: int,
     body: StudentCategoryRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     category = await db.scalar(select(StudentCategory).where(
         StudentCategory.id == category_id,
@@ -448,7 +448,7 @@ async def update_student_category(
 async def delete_student_category(
     category_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     category = await db.scalar(select(StudentCategory).where(
         StudentCategory.id == category_id,
@@ -529,7 +529,7 @@ def build_warning_message(student_name: str, warning_number: int, reason: str, r
 @router.get("/whatsend/groups")
 async def list_whatsend_groups(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("settings.manage", "students.manage", "competitions.manage", any_of=True)),
 ):
     tahfiz = await db.get(Tahfiz, context.tahfiz_id)
     if not tahfiz.whatsend_enabled:
@@ -686,7 +686,7 @@ async def list_sheikhs(
 async def create_sheikh(
     body: CreateSheikhRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     sheikh = Sheikh(
         name=body.name,
@@ -716,7 +716,7 @@ async def update_sheikh(
     sheikh_id: int,
     body: UpdateSheikhRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     result = await db.execute(select(Sheikh).where(Sheikh.id == sheikh_id, Sheikh.tahfiz_id == context.tahfiz_id))
     sheikh = result.scalar_one_or_none()
@@ -939,7 +939,7 @@ async def finalize_sheikh_deletion(
 async def sheikh_deletion_preview(
     sheikh_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     sheikh = await db.scalar(select(Sheikh).where(
         Sheikh.id == sheikh_id,
@@ -978,7 +978,7 @@ async def delete_sheikh_with_student_resolutions(
     sheikh_id: int,
     body: DeleteSheikhRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     sheikh = await db.scalar(select(Sheikh).where(
         Sheikh.id == sheikh_id,
@@ -994,7 +994,7 @@ async def delete_sheikh_with_student_resolutions(
 async def delete_sheikh(
     sheikh_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     result = await db.execute(select(Sheikh).where(Sheikh.id == sheikh_id, Sheikh.tahfiz_id == context.tahfiz_id))
     sheikh = result.scalar_one_or_none()
@@ -1022,7 +1022,7 @@ async def delete_sheikh(
 async def get_sheikh_students(
     sheikh_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.view")),
 ):
     sheikh = await db.scalar(select(Sheikh).where(Sheikh.id == sheikh_id, Sheikh.tahfiz_id == context.tahfiz_id))
     if not sheikh:
@@ -1083,7 +1083,7 @@ async def reorder_students(
     sheikh_id: int,
     body: ReorderStudentsRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     for i, student_id in enumerate(body.student_ids):
         result = await db.execute(
@@ -1106,7 +1106,7 @@ async def reorder_students(
 @router.get("/students")
 async def list_students(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.view")),
 ):
     result = await db.execute(
         select(Student)
@@ -1170,7 +1170,7 @@ async def list_students(
 async def student_profile(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view", "students.view", any_of=True)),
 ):
     student = await db.scalar(
         select(Student)
@@ -1301,7 +1301,7 @@ async def student_profile(
             "average_quality": round(float(average_quality), 1),
             "active_goals": active_goals,
         },
-        "can_manage": context.effective_role in (UserRole.admin, UserRole.super_admin),
+        "can_manage": context.can("students.manage"),
     }
 
 
@@ -1309,7 +1309,7 @@ async def student_profile(
 async def create_student(
     body: CreateStudentRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     if body.client_request_id:
         existing = await db.scalar(select(Student).where(
@@ -1376,7 +1376,7 @@ async def update_student(
     student_id: int,
     body: UpdateStudentRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     result = await db.execute(
         select(Student)
@@ -1451,7 +1451,7 @@ async def delete_student(
     student_id: int,
     delete_sessions: bool = False,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     result = await db.execute(
         select(Student)
@@ -1488,7 +1488,7 @@ async def move_student_sheikh(
     student_id: int,
     body: MoveStudentRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     result = await db.execute(
         select(Student)
@@ -1562,7 +1562,7 @@ async def add_warning(
     student_id: int,
     body: CreateWarningRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     result = await db.execute(select(Student).where(Student.id == student_id, Student.tahfiz_id == context.tahfiz_id))
     if not result.scalar_one_or_none():
@@ -1586,7 +1586,7 @@ async def add_and_send_warning(
     student_id: int,
     body: SendStudentWarningRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     absent_dates = [d.strip() for d in body.absent_dates if d.strip()]
     if not absent_dates:
@@ -1650,7 +1650,7 @@ async def add_and_send_warning(
 async def get_warning_preview_numbers(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.view")),
 ):
     result = await db.execute(
         select(Student).options(selectinload(Student.sheikh)).where(Student.id == student_id, Student.tahfiz_id == context.tahfiz_id)
@@ -1678,7 +1678,7 @@ async def update_warning(
     warning_id: int,
     body: CreateWarningRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     result = await db.execute(
         select(StudentWarning).where(
@@ -1700,7 +1700,7 @@ async def update_warning(
 async def delete_warning(
     warning_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     result = await db.execute(
         select(StudentWarning).where(
@@ -1721,7 +1721,7 @@ async def delete_warning(
 async def list_warnings(
     sheikh_id: int | None = None,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.view")),
 ):
     query = (
         select(StudentWarning)
@@ -1754,7 +1754,7 @@ async def list_warnings(
 async def send_warnings(
     body: SendWarningsRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     tahfiz = await db.get(Tahfiz, context.tahfiz_id)
     results: list[dict] = []
@@ -1805,7 +1805,7 @@ async def send_warnings(
 async def get_excused_weekdays(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.view")),
 ):
     student = await db.scalar(select(Student).where(Student.id == student_id, Student.tahfiz_id == context.tahfiz_id))
     if not student:
@@ -1821,7 +1821,7 @@ async def update_excused_weekdays(
     student_id: int,
     body: UpdateExcusedWeekdaysRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     result = await db.execute(select(Student).where(Student.id == student_id, Student.tahfiz_id == context.tahfiz_id))
     if not result.scalar_one_or_none():
@@ -1843,7 +1843,7 @@ async def update_excused_weekdays(
 async def get_excused_periods(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view", "students.view", any_of=True)),
 ) -> list[ExcusedPeriodOut]:
     student = await db.scalar(select(Student.id).where(
         Student.id == student_id,
@@ -1865,7 +1865,7 @@ async def create_excused_period(
     student_id: int,
     body: CreateExcusedPeriodRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ) -> ExcusedPeriodOut:
     student = await db.scalar(select(Student).where(
         Student.id == student_id,
@@ -1906,7 +1906,7 @@ async def update_excused_period(
     period_id: int,
     body: UpdateExcusedPeriodRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ) -> ExcusedPeriodOut:
     period = await db.scalar(select(StudentExcusedPeriod).where(
         StudentExcusedPeriod.id == period_id,
@@ -1939,7 +1939,7 @@ async def cancel_excused_period(
     student_id: int,
     period_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ) -> ExcusedPeriodOut:
     period = await db.scalar(select(StudentExcusedPeriod).where(
         StudentExcusedPeriod.id == period_id,
@@ -1968,7 +1968,7 @@ async def end_excused_period_early(
     period_id: int,
     body: EarlyReturnRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ) -> ExcusedPeriodOut:
     period = await db.scalar(select(StudentExcusedPeriod).where(
         StudentExcusedPeriod.id == period_id,
@@ -1999,7 +1999,7 @@ async def upload_student_pic(
     student_id: int,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("students.manage")),
 ):
     result = await db.execute(select(Student).where(Student.id == student_id, Student.tahfiz_id == context.tahfiz_id))
     student = result.scalar_one_or_none()
@@ -2074,7 +2074,7 @@ def serialize_tahfiz(tahfiz: Tahfiz) -> dict:
 
 
 @router.get("/tahfiz/settings")
-async def get_tahfiz_settings(context: TenantContext = Depends(require_tenant_admin)):
+async def get_tahfiz_settings(context: TenantContext = Depends(require_permission("settings.manage"))):
     return serialize_tahfiz(context.tahfiz)
 
 
@@ -2082,7 +2082,7 @@ async def get_tahfiz_settings(context: TenantContext = Depends(require_tenant_ad
 async def update_tahfiz_settings(
     body: UpdateTahfizSettingsRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("settings.manage")),
 ):
     tahfiz = context.tahfiz
     changed_fields: list[str] = []
@@ -2420,12 +2420,12 @@ async def update_tahfiz_settings(
 
 # Cached-client compatibility: the former circle is now the current Tahfiz.
 @router.get("/circles")
-async def list_circles(context: TenantContext = Depends(require_tenant_admin)):
+async def list_circles(context: TenantContext = Depends(require_permission("halaqat.manage"))):
     return [serialize_tahfiz(context.tahfiz)]
 
 
 @router.post("/circles")
-async def create_circle_compat(context: TenantContext = Depends(require_tenant_admin)):
+async def create_circle_compat(context: TenantContext = Depends(require_permission("halaqat.manage"))):
     raise HTTPException(status_code=409, detail="Each account has one Tahfiz workspace")
 
 
@@ -2434,7 +2434,7 @@ async def update_circle_compat(
     circle_id: int,
     body: UpdateTahfizSettingsRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("halaqat.manage")),
 ):
     if circle_id != context.tahfiz_id:
         raise HTTPException(status_code=404, detail="Tahfiz not found")
@@ -2442,7 +2442,7 @@ async def update_circle_compat(
 
 
 @router.delete("/circles/{circle_id}")
-async def delete_circle_compat(circle_id: int, context: TenantContext = Depends(require_tenant_admin)):
+async def delete_circle_compat(circle_id: int, context: TenantContext = Depends(require_permission("halaqat.manage"))):
     raise HTTPException(status_code=403, detail="Tahfiz workspaces can only be suspended by the platform administrator")
 
 
@@ -2452,7 +2452,7 @@ async def delete_circle_compat(circle_id: int, context: TenantContext = Depends(
 @router.get("/users")
 async def list_users(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     result = await db.execute(
         select(User, UserTahfizMembership)
@@ -2479,7 +2479,7 @@ async def list_users(
 async def create_user(
     body: CreateUserRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     existing = await db.execute(select(User).where(User.username == body.username))
     if existing.scalar_one_or_none():
@@ -2518,7 +2518,7 @@ async def update_user(
     user_id: int,
     body: UpdateUserRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     result = await db.execute(
         select(User, UserTahfizMembership)
@@ -2588,7 +2588,7 @@ async def update_user(
 async def delete_user(
     user_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("staff.manage")),
 ):
     result = await db.execute(
         select(User, UserTahfizMembership)
@@ -2676,7 +2676,7 @@ async def export_db(
 
 @router.get("/tahfiz/export-db")
 async def export_tahfiz_database(
-    _context: TenantContext = Depends(require_tenant_admin),
+    _context: TenantContext = Depends(require_permission("data.export")),
 ):
     raise HTTPException(
         status_code=503,
@@ -2687,7 +2687,7 @@ async def export_tahfiz_database(
 @router.get("/tahfiz/export")
 async def export_tahfiz(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("data.export")),
 ):
     tahfiz_id = context.tahfiz_id
     sheikhs = (await db.execute(select(Sheikh).where(Sheikh.tahfiz_id == tahfiz_id))).scalars().all()

@@ -26,7 +26,7 @@ class AuditLogContractTests(unittest.TestCase):
 
     def test_route_is_admin_only_tenant_scoped_paginated_and_filtered(self):
         source = inspect.getsource(audit_logs.list_audit_logs)
-        self.assertIn("Depends(require_tenant_admin)", source)
+        self.assertIn('Depends(require_permission("audit.view"))', source)
         self.assertGreaterEqual(source.count("AuditLog.tahfiz_id == context.tahfiz_id"), 3)
         for expected in ("page_size", "action", "actor_user_id", "date_from", "date_to", "query"):
             self.assertIn(expected, source)

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -34,6 +35,19 @@ from app.models import (
     progress_quality_options,
     excel_export_template_options,
     excused_absence_reset_status_options,
+)
+from app.permissions import (
+    ALL_PERMISSIONS,
+    PERMISSIONS,
+    SYSTEM_ADMIN,
+    ResolvedAccess,
+    legacy_capabilities,
+    legacy_role_permissions,
+    resolve_membership_access,
+    role_summary,
+    roles_by_membership,
+    set_membership_roles,
+    system_role,
 )
 from app.schemas import (
     CreateTahfizRequest,
@@ -148,6 +162,16 @@ class TenantContext:
     role: UserRole | None = None
     sheikh_id: int | None = None
     attendance_all_students_access: bool = False
+    # None means "not resolved from role links": fall back to the legacy role's preset.
+    permissions: frozenset[str] | None = None
+    role_ids: tuple[int, ...] = ()
+    holds_admin_role: bool | None = None
+
+    def __post_init__(self):
+        if self.permissions is None:
+            object.__setattr__(self, "permissions", legacy_role_permissions(self.role or self.user.role))
+        if self.holds_admin_role is None:
+            object.__setattr__(self, "holds_admin_role", (self.role or self.user.role) in (UserRole.admin, UserRole.super_admin))
 
     @property
     def tahfiz_id(self) -> int:
@@ -155,14 +179,25 @@ class TenantContext:
 
     @property
     def effective_role(self) -> UserRole:
+        """Legacy coarse role; authorization must use ``can()``."""
         return self.role or self.user.role
 
     @property
+    def is_platform_admin(self) -> bool:
+        return self.user.role == UserRole.super_admin
+
+    def can(self, permission: str) -> bool:
+        return self.is_platform_admin or permission in self.permissions
+
+    def can_any(self, *permissions: str) -> bool:
+        return any(self.can(permission) for permission in permissions)
+
+    @property
     def restricts_sheikh_students(self) -> bool:
-        return (
-            self.effective_role == UserRole.sheikh
-            and self.tahfiz.restrict_sheikh_student_access is not False
-        )
+        """Members who cannot browse the student directory only see their sheikh's students."""
+        if self.tahfiz.restrict_sheikh_student_access is False or self.can("students.view"):
+            return False
+        return self.sheikh_id is not None or "halaqat.record" in self.permissions
 
     @property
     def restricts_attendance_students(self) -> bool:
@@ -294,28 +329,7 @@ async def get_current_user_depends(
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     user = await get_current_user(token, db)
-    if user.role == UserRole.auditor:
-        path = request.url.path
-        allowed = (
-            (request.method == "GET" and path == "/auth/me")
-            or (request.method == "POST" and path in {"/auth/logout", "/auth/refresh"})
-            or (request.method == "GET" and path.startswith("/finance/"))
-            or (request.method == "GET" and path in {
-                "/subscriptions/settings",
-                "/subscriptions/months",
-                "/subscriptions/export",
-            })
-            or (request.method == "GET" and path.startswith("/subscriptions/months/") and path.endswith("/receipt"))
-        )
-        if not allowed:
-            raise HTTPException(status_code=403, detail="Auditor access is limited to finance")
     return user
-
-
-async def require_admin(current_user: User = Depends(get_current_user_depends)) -> User:
-    if current_user.role not in (UserRole.admin, UserRole.super_admin):
-        raise HTTPException(status_code=403, detail="Admin access required")
-    return current_user
 
 
 async def require_super_admin(current_user: User = Depends(get_current_user_depends)) -> User:
@@ -332,6 +346,7 @@ async def get_tenant_context(
     tahfiz_id = support_tahfiz_id or current_user.default_tahfiz_id or current_user.tahfiz_id
     membership_role: UserRole | None = None
     membership_sheikh_id: int | None = None
+    membership: UserTahfizMembership | None = None
     if current_user.role == UserRole.super_admin:
         tahfiz_id = support_tahfiz_id
         if not tahfiz_id:
@@ -388,8 +403,14 @@ async def get_tenant_context(
                 details="Automatic audit from X-Tahfiz-ID support context",
             ))
             await db.commit()
+    if current_user.role == UserRole.super_admin:
+        access = ResolvedAccess(ALL_PERMISSIONS, (), True)
+    else:
+        access = await resolve_membership_access(
+            db, tahfiz_id=tahfiz.id, membership=membership, legacy_role=membership_role,
+        )
     attendance_all_students_access = False
-    if membership_role == UserRole.sheikh and membership_sheikh_id is not None:
+    if membership_sheikh_id is not None and current_user.role != UserRole.super_admin:
         attendance_all_students_access = bool(await db.scalar(select(
             Sheikh.attendance_all_students_access
         ).where(
@@ -402,19 +423,38 @@ async def get_tenant_context(
         role=membership_role,
         sheikh_id=membership_sheikh_id,
         attendance_all_students_access=attendance_all_students_access,
+        permissions=access.permissions,
+        role_ids=tuple(role.id for role in access.roles if role.id is not None),
+        holds_admin_role=access.holds_admin,
     )
 
 
-async def require_tenant_admin(context: TenantContext = Depends(get_tenant_context)) -> TenantContext:
-    if context.effective_role not in (UserRole.admin, UserRole.super_admin):
-        raise HTTPException(status_code=403, detail="Tahfiz administrator access required")
-    return context
+@lru_cache(maxsize=None)
+def require_permission(*permissions: str, any_of: bool = False):
+    """Dependency factory: the member must hold every listed permission (or one, with ``any_of``)."""
+    if not permissions:
+        raise ValueError("require_permission needs at least one permission")
+    unknown = [key for key in permissions if key not in PERMISSIONS]
+    if unknown:
+        raise ValueError(f"Unknown permissions: {unknown}")
 
+    async def dependency(context: TenantContext = Depends(get_tenant_context)) -> TenantContext:
+        allowed = context.can_any(*permissions) if any_of else all(context.can(key) for key in permissions)
+        if not allowed:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "permission_required",
+                    "permission": permissions[0] if len(permissions) == 1 or not any_of else list(permissions),
+                    "message": "ليست لديك صلاحية لهذا الإجراء",
+                },
+            )
+        return context
 
-async def require_finance_access(context: TenantContext = Depends(get_tenant_context)) -> TenantContext:
-    if context.effective_role not in (UserRole.admin, UserRole.super_admin, UserRole.auditor):
-        raise HTTPException(status_code=403, detail="Finance access required")
-    return context
+    dependency.__name__ = "require_" + "_or_".join(key.replace(".", "_") for key in permissions)
+    dependency.required_permissions = tuple(permissions)  # type: ignore[attr-defined]
+    dependency.any_of = any_of  # type: ignore[attr-defined]
+    return dependency
 
 
 @router.post("/login", response_model=Token)
@@ -570,13 +610,16 @@ async def signup(body: SignupRequest, request: Request, db: AsyncSession = Depen
     )
     db.add(owner)
     await db.flush()
-    db.add(UserTahfizMembership(
+    owner_membership = UserTahfizMembership(
         user_id=owner.id,
         tahfiz_id=tahfiz.id,
         role=UserRole.admin,
         is_active=True,
         created_by_id=owner.id,
-    ))
+    )
+    db.add(owner_membership)
+    await db.flush()
+    await set_membership_roles(db, owner_membership, [await system_role(db, tahfiz.id, SYSTEM_ADMIN)])
     tahfiz.owner_user_id = owner.id
     await db.commit()
     await clear_rate_limit(db, rate_key)
@@ -621,6 +664,8 @@ async def create_linked_tahfiz(
         created_by_id=user.id,
     )
     db.add(membership)
+    await db.flush()
+    await set_membership_roles(db, membership, [await system_role(db, tahfiz.id, SYSTEM_ADMIN)])
     db.add(AuditLog(
         actor_user_id=user.id,
         tahfiz_id=tahfiz.id,
@@ -680,29 +725,40 @@ async def get_me(
         # completion of the startup backfill.
         tahfiz = await db.get(Tahfiz, user.tahfiz_id)
 
+    is_platform_admin = user.role == UserRole.super_admin
+    effective_sheikh_id = active_membership.sheikh_id if active_membership else user.sheikh_id
+    roles_map = await roles_by_membership(db, [membership.id for membership, _ in membership_rows])
+    if is_platform_admin:
+        permissions = ALL_PERMISSIONS
+        active_roles: tuple = ()
+    elif tahfiz is not None:
+        access = await resolve_membership_access(
+            db,
+            tahfiz_id=tahfiz.id,
+            membership=active_membership,
+            legacy_role=active_membership.role if active_membership else user.role,
+            roles=roles_map.get(active_membership.id, []) if active_membership else [],
+        )
+        permissions = access.permissions
+        active_roles = access.roles
+    else:
+        permissions = frozenset()
+        active_roles = ()
     effective_role = (
         UserRole.super_admin
-        if user.role == UserRole.super_admin
+        if is_platform_admin
         else active_membership.role
         if active_membership
         else user.role
     )
-    effective_sheikh_id = active_membership.sheikh_id if active_membership else user.sheikh_id
     attendance_all_students_access = False
-    if effective_role == UserRole.sheikh and effective_sheikh_id is not None and tahfiz is not None:
+    if not is_platform_admin and effective_sheikh_id is not None and tahfiz is not None:
         attendance_all_students_access = bool(await db.scalar(select(
             Sheikh.attendance_all_students_access
         ).where(
             Sheikh.id == effective_sheikh_id,
             Sheikh.tahfiz_id == tahfiz.id,
         )))
-    capabilities = (
-        ["platform_admin"]
-        if effective_role == UserRole.super_admin
-        else ["tenant_admin", "attendance_editor", "report_viewer"]
-        if effective_role == UserRole.admin
-        else ["attendance_editor", "report_viewer"]
-    )
     return {
         "id": user.id,
         "username": user.username,
@@ -712,7 +768,9 @@ async def get_me(
         "attendance_all_students_access": attendance_all_students_access,
         "tahfiz_id": tahfiz.id if tahfiz else None,
         "default_tahfiz_id": user.default_tahfiz_id or user.tahfiz_id,
-        "capabilities": capabilities,
+        "capabilities": legacy_capabilities(permissions, platform_admin=is_platform_admin),
+        "permissions": sorted(permissions),
+        "roles": [role_summary(role) for role in active_roles],
         "memberships": [
             {
                 "id": membership.id,
@@ -721,6 +779,7 @@ async def get_me(
                 "tahfiz_status": membership_tahfiz.status.value,
                 "role": membership.role.value,
                 "sheikh_id": membership.sheikh_id,
+                "roles": [role_summary(role) for role in roles_map.get(membership.id, [])],
             }
             for membership, membership_tahfiz in membership_rows
         ],

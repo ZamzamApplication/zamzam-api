@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import (SessionSchedule, SessionOccurrence, Session, Student, StudentCategory,
                         Attendance, QuranProgressEntry, AuditLog)
-from app.routers.auth import TenantContext, require_tenant_admin
+from app.routers.auth import TenantContext, require_permission
 from app.schemas import SessionScheduleRequest, SkipOccurrenceRequest
 from app.session_scheduler import generate_schedule, local_today, occurrence_dates, lock_schedule
 from app.time import utcnow
@@ -50,13 +50,13 @@ def audit(db, context, row, action, details=''):
 
 
 @router.get('')
-async def list_schedules(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def list_schedules(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("halaqat.manage"))):
     rows = (await db.execute(select(SessionSchedule).where(SessionSchedule.tahfiz_id == context.tahfiz_id).order_by(SessionSchedule.id))).scalars().all()
     return [await output(db, row) for row in rows]
 
 
 @router.post('')
-async def create_schedule(body: SessionScheduleRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def create_schedule(body: SessionScheduleRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("halaqat.manage"))):
     await validate_members(db, body, context)
     row = SessionSchedule(tahfiz_id=context.tahfiz_id, created_by_id=context.user.id)
     apply(row, body)
@@ -70,7 +70,7 @@ async def create_schedule(body: SessionScheduleRequest, db: AsyncSession = Depen
 
 
 @router.put('/{schedule_id}')
-async def update_schedule(schedule_id: int, body: SessionScheduleRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def update_schedule(schedule_id: int, body: SessionScheduleRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("halaqat.manage"))):
     row = await lock_schedule(db, schedule_id, context.tahfiz_id)
     if row is None:
         raise HTTPException(404, 'الجدول غير موجود')
@@ -88,7 +88,7 @@ async def update_schedule(schedule_id: int, body: SessionScheduleRequest, db: As
 
 
 @router.post('/{schedule_id}/skip')
-async def skip_occurrence(schedule_id: int, body: SkipOccurrenceRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def skip_occurrence(schedule_id: int, body: SkipOccurrenceRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("halaqat.manage"))):
     row = await lock_schedule(db, schedule_id, context.tahfiz_id)
     if row is None:
         raise HTTPException(404, 'الجدول غير موجود')
@@ -120,7 +120,7 @@ async def skip_occurrence(schedule_id: int, body: SkipOccurrenceRequest, db: Asy
 
 
 @router.delete('/{schedule_id}')
-async def delete_schedule(schedule_id: int, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def delete_schedule(schedule_id: int, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("halaqat.manage"))):
     """Stop a weekly schedule for good. Halaqat it already created are kept."""
     row = await lock_schedule(db, schedule_id, context.tahfiz_id)
     if row is None:

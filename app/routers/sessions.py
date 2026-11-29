@@ -25,7 +25,7 @@ from app.models import (
     StudentStatus,
     absent_status_option,
 )
-from app.routers.auth import TenantContext, get_tenant_context, require_tenant_admin
+from app.routers.auth import TenantContext, require_permission
 from app.schemas import ArchiveSessionRequest, ConfirmSessionRequest, CreateSessionRequest, ReopenSessionRequest, SessionQuranProgressRequest, UpdateSessionMembershipRequest, UpdateSessionRequest
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -67,7 +67,7 @@ def session_summary(session: Session) -> dict:
 @router.get("/all")
 async def get_all_sessions(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view")),
     include_archived: bool = False,
 ):
     query = (
@@ -84,7 +84,7 @@ async def get_all_sessions(
 @router.get("/past")
 async def get_past_sessions(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view")),
 ):
     query = (
         select(Session)
@@ -100,7 +100,7 @@ async def get_past_sessions(
 @router.get("/upcoming")
 async def get_upcoming_sessions(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view")),
 ):
     query = (
         select(Session)
@@ -117,7 +117,7 @@ async def get_upcoming_sessions(
 async def create_session(
     body: CreateSessionRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("halaqat.manage")),
 ):
     return await create_session_record(body, db, context)
 
@@ -220,7 +220,7 @@ async def update_session(
     session_id: int,
     body: UpdateSessionRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("halaqat.manage")),
 ):
     result = await db.execute(select(Session).where(Session.id == session_id, Session.tahfiz_id == context.tahfiz_id))
     session = result.scalar_one_or_none()
@@ -267,7 +267,7 @@ async def update_session(
 async def get_session_attendance(
     session_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view")),
 ):
     result = await db.execute(
         select(Session).options(selectinload(Session.tahfiz)).where(
@@ -402,7 +402,7 @@ async def update_session_membership(
     session_id: int,
     body: UpdateSessionMembershipRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("halaqat.manage")),
 ):
     session = await db.scalar(select(Session).where(
         Session.id == session_id,
@@ -507,7 +507,7 @@ async def update_session_progress_tracking(
     session_id: int,
     body: SessionQuranProgressRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("halaqat.manage")),
 ):
     session = await db.scalar(select(Session).where(
         Session.id == session_id,
@@ -559,7 +559,7 @@ async def confirm_session(
     session_id: int,
     body: ConfirmSessionRequest | None = None,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("halaqat.manage")),
 ):
     result = await db.execute(select(Session).where(Session.id == session_id, Session.tahfiz_id == context.tahfiz_id))
     session = result.scalar_one_or_none()
@@ -668,7 +668,7 @@ async def reopen_session(
     session_id: int,
     body: ReopenSessionRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("halaqat.manage")),
 ):
     session = await db.scalar(select(Session).where(
         Session.id == session_id,
@@ -725,7 +725,7 @@ async def reopen_session(
 async def delete_session(
     session_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("halaqat.manage")),
 ):
     result = await db.execute(select(Session).where(Session.id == session_id, Session.tahfiz_id == context.tahfiz_id))
     session = result.scalar_one_or_none()
@@ -772,12 +772,12 @@ async def delete_session(
 
 
 @router.post("/{session_id}/archive")
-async def archive_session(session_id: int, body: ArchiveSessionRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def archive_session(session_id: int, body: ArchiveSessionRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("halaqat.manage"))):
     return await set_archived(session_id, body, True, db, context)
 
 
 @router.post("/{session_id}/recover")
-async def recover_session(session_id: int, body: ArchiveSessionRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def recover_session(session_id: int, body: ArchiveSessionRequest, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("halaqat.manage"))):
     return await set_archived(session_id, body, False, db, context)
 
 

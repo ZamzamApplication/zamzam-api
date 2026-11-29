@@ -5,8 +5,8 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AuditLog, Expense, Sheikh, Student, StudentSubscription, UserRole, expense_category_options
-from app.routers.auth import TenantContext, require_finance_access, require_tenant_admin
+from app.models import AuditLog, Expense, Sheikh, Student, StudentSubscription, expense_category_options
+from app.routers.auth import TenantContext, require_permission
 from app.routers.subscriptions import (
     ensure_current_subscription_records,
     monthly_period,
@@ -23,7 +23,7 @@ PAYMENT_METHODS = ("cash", "bank_transfer", "mobile_wallet", "other")
 @router.get("/settings")
 async def finance_settings(
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_finance_access),
+    context: TenantContext = Depends(require_permission("finance.view")),
 ):
     sheikhs = (await db.execute(
         select(Sheikh.id, Sheikh.name)
@@ -109,11 +109,11 @@ def expense_filters(
 async def overview(
     period: date | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_finance_access),
+    context: TenantContext = Depends(require_permission("finance.view")),
 ):
     start, end = validate_period(period, context)
     current_start, _ = monthly_period(date.today(), context.tahfiz.month_start_day)
-    if start == current_start and context.tahfiz.subscriptions_enabled and getattr(context, "effective_role", context.user.role) != UserRole.auditor:
+    if start == current_start and context.tahfiz.subscriptions_enabled and context.can("finance.manage"):
         await ensure_current_subscription_records(db, context)
         await db.commit()
 
@@ -185,7 +185,7 @@ async def list_expenses(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_finance_access),
+    context: TenantContext = Depends(require_permission("finance.view")),
 ):
     start, end = validate_period(period, context)
     filters = expense_filters(context, start, end, category_id, payment_method, search)
@@ -212,7 +212,7 @@ async def export_expenses(
     payment_method: str | None = Query(default=None),
     search: str | None = Query(default=None, max_length=100),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_finance_access),
+    context: TenantContext = Depends(require_permission("finance.view")),
 ):
     start, end = validate_period(period, context)
     rows = list((await db.execute(
@@ -233,7 +233,7 @@ def validated_category(context: TenantContext, category_id: str, *, allow_disabl
 async def create_expense(
     body: ExpenseRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     if body.expense_date > date.today():
         raise HTTPException(status_code=400, detail={"code": "future_expense_date"})
@@ -271,7 +271,7 @@ async def update_expense(
     expense_id: int,
     body: ExpenseRequest,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     expense = await tenant_expense(db, context, expense_id)
     if body.expense_date > date.today():
@@ -306,7 +306,7 @@ async def update_expense(
 async def delete_expense(
     expense_id: int,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(require_tenant_admin),
+    context: TenantContext = Depends(require_permission("finance.manage")),
 ):
     expense = await tenant_expense(db, context, expense_id)
     result = await db.execute(update(Expense).where(

@@ -14,7 +14,7 @@ from app.database import get_db
 from app.models import (AuditLog, Student, StudentCustomField, StudentRegistrationForm,
                         StudentRegistrationRequest, StudentStatus, Tahfiz, TahfizStatus,
                         Sheikh, StudentCategory)
-from app.routers.auth import (TenantContext, require_tenant_admin, utcnow,
+from app.routers.auth import (TenantContext, require_permission, utcnow,
                               check_rate_limit, record_rate_limit, client_ip)
 from app.routers.management import (apply_student_custom_field_values, normalize_student_custom_value,
                                      set_student_categories)
@@ -175,7 +175,7 @@ async def submit(token: str, body: Submission, request: Request, db: AsyncSessio
 
 
 @router.get("/forms")
-async def forms(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def forms(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("registration.manage"))):
     rows = (await db.execute(select(StudentRegistrationForm).where(
         StudentRegistrationForm.tahfiz_id == context.tahfiz_id).order_by(StudentRegistrationForm.id.desc()))).scalars().all()
     return [form_data(f) for f in rows]
@@ -202,12 +202,12 @@ async def save_form(body, db, context, form=None):
 
 
 @router.post("/forms", status_code=201)
-async def create_form(body: FormInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def create_form(body: FormInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("registration.manage"))):
     return await save_form(body, db, context)
 
 
 @router.put("/forms/{form_id}")
-async def update_form(form_id: int, body: FormInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def update_form(form_id: int, body: FormInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("registration.manage"))):
     form = await db.scalar(select(StudentRegistrationForm).where(
         StudentRegistrationForm.id == form_id, StudentRegistrationForm.tahfiz_id == context.tahfiz_id))
     if not form:
@@ -216,14 +216,14 @@ async def update_form(form_id: int, body: FormInput, db: AsyncSession = Depends(
 
 
 @router.get("/notifications")
-async def notifications(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def notifications(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("registration.manage"))):
     count = await db.scalar(select(func.count()).select_from(StudentRegistrationRequest).where(
         StudentRegistrationRequest.tahfiz_id == context.tahfiz_id, StudentRegistrationRequest.status == "pending"))
     return {"pending_count": count}
 
 
 @router.get("/requests")
-async def requests(status: str = "pending", db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def requests(status: str = "pending", db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("registration.manage"))):
     if status not in {"pending", "approved", "rejected"}:
         raise HTTPException(422, "Invalid status")
     rows = (await db.execute(select(StudentRegistrationRequest).where(
@@ -244,7 +244,7 @@ async def claim(request_id, status, db, context):
 
 
 @router.post("/requests/{request_id}/reject")
-async def reject(request_id: int, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def reject(request_id: int, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("registration.manage"))):
     await claim(request_id, "rejected", db, context)
     db.add(AuditLog(actor_user_id=context.user.id, tahfiz_id=context.tahfiz_id,
                     action="student_registration.rejected", details=f"request={request_id}"))
@@ -253,7 +253,7 @@ async def reject(request_id: int, db: AsyncSession = Depends(get_db), context: T
 
 
 @router.post("/requests/{request_id}/approve")
-async def approve(request_id: int, body: Approval, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def approve(request_id: int, body: Approval, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("registration.manage"))):
     from app.models import Sheikh, ParentPhone, ParentType
     try:
         row = await claim(request_id, "approved", db, context)

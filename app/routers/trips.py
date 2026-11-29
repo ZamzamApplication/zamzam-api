@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import ACTIVE_STUDENT_STATUSES, AuditLog, Sheikh, Student, Trip, TripCheck, TripGroup, TripParticipant, TripRound
-from app.routers.auth import TenantContext, require_tenant_admin
+from app.routers.auth import TenantContext, require_permission
 from app.time import utcnow
 
 router = APIRouter(prefix="/trips", tags=["trips"])
@@ -157,7 +157,7 @@ async def validate_guardian(db, context, trip_id, guardian_id, person_id=None):
 
 
 @router.get("")
-async def list_trips(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def list_trips(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.view"))):
     trips = (await db.execute(select(Trip).where(Trip.tahfiz_id == context.tahfiz_id).order_by(Trip.date.desc(), Trip.id.desc()))).scalars().all()
     counts = dict((await db.execute(select(TripParticipant.trip_id, func.count()).where(
         TripParticipant.tahfiz_id == context.tahfiz_id, TripParticipant.active.is_(True)).group_by(TripParticipant.trip_id))).all())
@@ -165,7 +165,7 @@ async def list_trips(db: AsyncSession = Depends(get_db), context: TenantContext 
 
 
 @router.get("/students")
-async def trip_students(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def trip_students(db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.manage"))):
     rows = (await db.execute(select(Student, Sheikh.name).outerjoin(Sheikh,
         (Sheikh.id == Student.sheikh_id) & (Sheikh.tahfiz_id == context.tahfiz_id)).where(
         Student.tahfiz_id == context.tahfiz_id, Student.status.in_(ACTIVE_STUDENT_STATUSES)).order_by(Student.name, Student.id))).all()
@@ -174,7 +174,7 @@ async def trip_students(db: AsyncSession = Depends(get_db), context: TenantConte
 
 
 @router.post("", status_code=201)
-async def create_trip(body: TripInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def create_trip(body: TripInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.manage"))):
     trip = Trip(tahfiz_id=context.tahfiz_id, **body.model_dump())
     db.add(trip)
     await db.flush()
@@ -185,7 +185,7 @@ async def create_trip(body: TripInput, db: AsyncSession = Depends(get_db), conte
 
 @router.get("/{trip_id}")
 async def trip_detail(trip_id: int, round_id: int | None = Query(default=None), db: AsyncSession = Depends(get_db),
-                      context: TenantContext = Depends(require_tenant_admin)):
+                      context: TenantContext = Depends(require_permission("trips.view"))):
     trip = await get_trip(db, context, trip_id)
     groups = (await db.execute(select(TripGroup).where(TripGroup.trip_id == trip_id, TripGroup.tahfiz_id == context.tahfiz_id).order_by(TripGroup.id))).scalars().all()
     participants = (await db.execute(select(TripParticipant).where(TripParticipant.trip_id == trip_id,
@@ -204,7 +204,7 @@ async def trip_detail(trip_id: int, round_id: int | None = Query(default=None), 
 
 
 @router.post("/{trip_id}/participants", status_code=201)
-async def add_participants(trip_id: int, body: RosterInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def add_participants(trip_id: int, body: RosterInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.manage"))):
     trip = await lock_trip(db, context, trip_id)
     await validate_group(db, context, trip_id, body.group_id)
     await validate_guardian(db, context, trip_id, body.guardian_id)
@@ -238,7 +238,7 @@ async def add_participants(trip_id: int, body: RosterInput, db: AsyncSession = D
 
 @router.patch("/{trip_id}/participants/{participant_id}")
 async def update_participant(trip_id: int, participant_id: int, body: ParticipantInput, db: AsyncSession = Depends(get_db),
-                             context: TenantContext = Depends(require_tenant_admin)):
+                             context: TenantContext = Depends(require_permission("trips.manage"))):
     await lock_trip(db, context, trip_id)
     person = await db.scalar(select(TripParticipant).where(TripParticipant.id == participant_id,
         TripParticipant.trip_id == trip_id, TripParticipant.tahfiz_id == context.tahfiz_id).execution_options(populate_existing=True))
@@ -286,7 +286,7 @@ async def update_participant(trip_id: int, participant_id: int, body: Participan
 
 
 @router.post("/{trip_id}/rounds", status_code=201)
-async def start_round(trip_id: int, body: RoundInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def start_round(trip_id: int, body: RoundInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.manage"))):
     await lock_trip(db, context, trip_id, body.expected_version)
     people = (await db.execute(select(TripParticipant).where(TripParticipant.trip_id == trip_id,
         TripParticipant.tahfiz_id == context.tahfiz_id, TripParticipant.active.is_(True)))).scalars().all()
@@ -310,7 +310,7 @@ async def start_round(trip_id: int, body: RoundInput, db: AsyncSession = Depends
 
 @router.patch("/{trip_id}/rounds/{round_id}/checks/{participant_id}")
 async def mark_check(trip_id: int, round_id: int, participant_id: int, body: CheckInput,
-                     db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+                     db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.manage"))):
     await lock_trip(db, context, trip_id)
     headcount = await current_round(db, context, trip_id)
     if headcount is None or headcount.id != round_id:
@@ -332,7 +332,7 @@ async def mark_check(trip_id: int, round_id: int, participant_id: int, body: Che
 
 
 @router.patch("/{trip_id}/status")
-async def trip_status(trip_id: int, body: TripStatusInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def trip_status(trip_id: int, body: TripStatusInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.manage"))):
     trip = await lock_trip(db, context, trip_id, body.expected_version, allow_completed=True)
     trip.status = body.status
     if body.status == "completed":
@@ -344,7 +344,7 @@ async def trip_status(trip_id: int, body: TripStatusInput, db: AsyncSession = De
 
 
 @router.post("/{trip_id}/groups", status_code=201)
-async def add_group(trip_id: int, body: GroupInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def add_group(trip_id: int, body: GroupInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.manage"))):
     await lock_trip(db, context, trip_id)
     existing = await db.scalar(select(TripGroup.id).where(TripGroup.trip_id == trip_id,
         TripGroup.tahfiz_id == context.tahfiz_id, TripGroup.name == body.name))
@@ -375,7 +375,7 @@ class GroupAssignmentInput(StrictInput):
 
 
 @router.post("/{trip_id}/assign-group")
-async def assign_group(trip_id: int, body: GroupAssignmentInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_tenant_admin)):
+async def assign_group(trip_id: int, body: GroupAssignmentInput, db: AsyncSession = Depends(get_db), context: TenantContext = Depends(require_permission("trips.manage"))):
     await lock_trip(db, context, trip_id)
     await validate_group(db, context, trip_id, body.group_id)
     versions = {item["id"]: item["expected_version"] for item in body.participants}

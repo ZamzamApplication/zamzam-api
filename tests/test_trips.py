@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.database import Base
 from app.models import AuditLog, Student, Tahfiz, Trip, TripCheck, TripGroup, TripParticipant, TripRound, User, UserRole
 from app.routers import trips
-from app.routers.auth import TenantContext, require_tenant_admin
+from app.routers.auth import TenantContext, require_permission
 from tests.test_finance_history_and_custom_progress import AsyncSessionAdapter
 
 
@@ -213,14 +213,17 @@ class TripTests(unittest.IsolatedAsyncioTestCase):
         await trips.trip_status(trip_id, trips.TripStatusInput(status='planned', expected_version=detail['trip']['version']), self.db, self.context)
         await self.start(trip_id)
 
-    async def test_every_route_requires_admin_and_sheikh_auditor_are_rejected(self):
+    async def test_every_route_requires_trip_permission_and_sheikh_auditor_are_rejected(self):
+        view, manage = require_permission('trips.view'), require_permission('trips.manage')
         for route in trips.router.routes:
             dependency = python_inspect.signature(route.endpoint).parameters['context'].default
-            self.assertIs(dependency.dependency, require_tenant_admin)
+            expected = view if route.methods == {'GET'} and route.path in ('/trips', '/trips/{trip_id}') else manage
+            self.assertIs(dependency.dependency, expected, route.path)
         for role in (UserRole.sheikh, UserRole.auditor):
-            with self.assertRaises(HTTPException) as error:
-                await require_tenant_admin(TenantContext(user=self.context.user, tahfiz=self.context.tahfiz, role=role))
-            self.assertEqual(error.exception.status_code, 403)
+            for guard in (view, manage):
+                with self.assertRaises(HTTPException) as error:
+                    await guard(TenantContext(user=self.context.user, tahfiz=self.context.tahfiz, role=role))
+                self.assertEqual(error.exception.status_code, 403)
 
     def test_validation_rejects_empty_names_invalid_times_and_duplicate_roster(self):
         for values in [dict(name=' ', date='2026-10-20'), dict(name='Trip', date='2026-10-20', departure_time='25:00')]:

@@ -13,9 +13,8 @@ from app.routers.auth import (
     issue_refresh_token,
     refresh_token_hash,
     get_tenant_context,
-    require_admin,
-    require_tenant_admin,
-    require_finance_access,
+    require_permission,
+    require_super_admin,
 )
 from app.schemas import CreateTahfizRequest
 
@@ -45,6 +44,12 @@ class _ScalarResult:
 
     def scalar_one_or_none(self):
         return self.value
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return []
 
 
 class _TenantSession:
@@ -121,32 +126,45 @@ class AccessTokenTests(unittest.TestCase):
             tahfiz=make_tahfiz(),
             role=UserRole.auditor,
         )
-        self.assertIs(asyncio.run(require_finance_access(context)), context)
-        with self.assertRaises(HTTPException):
-            asyncio.run(require_tenant_admin(context))
+        self.assertIs(asyncio.run(require_permission("finance.view")(context)), context)
+        for permission in ("finance.manage", "staff.manage", "halaqat.view", "students.view"):
+            with self.assertRaises(HTTPException):
+                asyncio.run(require_permission(permission)(context))
 
 
 class RoleContractTests(unittest.IsolatedAsyncioTestCase):
-    async def test_admin_guard_accepts_tenant_and_platform_admins(self):
-        tenant_admin = make_user(UserRole.admin)
+    async def test_platform_guard_accepts_only_platform_admins(self):
         platform_admin = make_user(UserRole.super_admin, tahfiz_id=None)
 
-        self.assertIs(await require_admin(tenant_admin), tenant_admin)
-        self.assertIs(await require_admin(platform_admin), platform_admin)
+        self.assertIs(await require_super_admin(platform_admin), platform_admin)
+        for role in (UserRole.admin, UserRole.sheikh, UserRole.auditor):
+            with self.assertRaises(HTTPException) as raised:
+                await require_super_admin(make_user(role))
+            self.assertEqual(raised.exception.status_code, 403)
 
-    async def test_admin_guard_rejects_sheikh(self):
-        with self.assertRaises(HTTPException) as raised:
-            await require_admin(make_user(UserRole.sheikh))
-
-        self.assertEqual(raised.exception.status_code, 403)
-
-    async def test_tenant_admin_guard_rejects_sheikh_context(self):
+    async def test_permission_guard_rejects_sheikh_context_for_management(self):
         context = TenantContext(make_user(UserRole.sheikh), make_tahfiz())
 
         with self.assertRaises(HTTPException) as raised:
-            await require_tenant_admin(context)
+            await require_permission("staff.manage")(context)
 
         self.assertEqual(raised.exception.status_code, 403)
+        self.assertEqual(raised.exception.detail["code"], "permission_required")
+        self.assertEqual(raised.exception.detail["permission"], "staff.manage")
+        self.assertIs(await require_permission("halaqat.record")(context), context)
+
+    async def test_any_of_guard_accepts_one_matching_permission(self):
+        context = TenantContext(make_user(UserRole.auditor), make_tahfiz(), role=UserRole.auditor)
+        guard = require_permission("staff.manage", "finance.view", any_of=True)
+
+        self.assertIs(await guard(context), context)
+        with self.assertRaises(HTTPException):
+            await require_permission("staff.manage", "finance.view")(context)
+
+    def test_permission_guards_are_memoized_and_reject_unknown_keys(self):
+        self.assertIs(require_permission("finance.view"), require_permission("finance.view"))
+        with self.assertRaises(ValueError):
+            require_permission("finance.delete-everything")
 
 
 class TenantContextTests(unittest.IsolatedAsyncioTestCase):

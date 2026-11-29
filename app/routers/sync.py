@@ -30,7 +30,7 @@ from app.models import (
     present_status_option,
     progress_category_options,
 )
-from app.routers.auth import TenantContext, get_tenant_context, student_scope_clause
+from app.routers.auth import TenantContext, require_permission, student_scope_clause
 from app.routers.progress import progress_snapshot, advance_plan_cursor
 from app.schemas import QuranProgressItem
 
@@ -140,7 +140,7 @@ async def current_cursor(db: AsyncSession, tahfiz_id: int) -> int:
 async def bootstrap(
     history_days: int = Query(default=90, ge=7, le=3650),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view")),
 ):
     cutoff = date.today() - timedelta(days=history_days)
     sessions = (await db.execute(
@@ -254,7 +254,7 @@ async def changes(
     cursor: int = Query(default=0, ge=0),
     limit: int = Query(default=200, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.view")),
 ):
     rows = (await db.execute(
         select(SyncChange)
@@ -480,7 +480,7 @@ async def apply_progress(
 async def mutations(
     body: SyncMutationBatch,
     db: AsyncSession = Depends(get_db),
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_permission("halaqat.record")),
 ):
     results = []
     for mutation in body.mutations:

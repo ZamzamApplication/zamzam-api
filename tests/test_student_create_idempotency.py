@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.database import Base, get_db
 from app.models import Student, Tahfiz, TahfizStatus, User, UserRole
 from app.routers import management
-from app.routers.auth import TenantContext, require_tenant_admin
+from app.routers.auth import TenantContext, require_permission
 
 
 class StudentCreateIdempotencyTests(unittest.IsolatedAsyncioTestCase):
@@ -35,7 +35,7 @@ class StudentCreateIdempotencyTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions() as db:
                 yield db
         app.dependency_overrides[get_db] = database
-        app.dependency_overrides[require_tenant_admin] = lambda: self.contexts[self.current]
+        app.dependency_overrides[require_permission("students.manage")] = lambda: self.contexts[self.current]
         self.client = AsyncClient(transport=ASGITransport(app=app), base_url='http://test')
 
     async def asyncTearDown(self):

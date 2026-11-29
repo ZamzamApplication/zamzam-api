@@ -19,7 +19,9 @@ from app.database import Base, get_db
 from app.models import (Student, StudentCustomField, StudentCustomFieldValue, StudentRegistrationRequest,
                         Tahfiz, TahfizStatus, User, UserRole, Sheikh, StudentCategory, ParentPhone, StudentCategoryMembership)
 from app.routers import student_registration as intake
-from app.routers.auth import TenantContext, require_tenant_admin
+from app.routers.auth import TenantContext, require_permission
+
+REGISTRATION = require_permission("registration.manage")
 
 
 class RegistrationTests(unittest.IsolatedAsyncioTestCase):
@@ -54,7 +56,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions() as db:
                 yield db
         self.app.dependency_overrides[get_db] = database
-        self.app.dependency_overrides[require_tenant_admin] = lambda: self.context
+        self.app.dependency_overrides[REGISTRATION] = lambda: self.context
         self.client = AsyncClient(transport=ASGITransport(app=self.app), base_url='http://test')
         response = await self.client.post('/student-registration/forms', json={"title": "سجل الآن", "public_field_ids": [1]})
         self.assertEqual(response.status_code, 201, response.text)
@@ -76,7 +78,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         return {'student': {"name": "أحمد", "phone": "012345", "sheikh_id": 1, "custom_field_values": {"2": "مراجعة المدير"}, **updates}}
 
     async def test_public_form_exposes_only_selected_fields_without_login(self):
-        self.app.dependency_overrides.pop(require_tenant_admin)
+        self.app.dependency_overrides.pop(REGISTRATION)
         response = await self.client.get(self.public)
         self.assertEqual(response.status_code, 200)
         self.assertEqual([f['id'] for f in response.json()['fields']], [1])
@@ -131,7 +133,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         rid = await self.submit()
         response = await self.client.post(f'/student-registration/requests/{rid}/approve', json=self.approval(sheikh_id=2))
         self.assertEqual(response.status_code, 404)
-        self.app.dependency_overrides[require_tenant_admin] = lambda: self.other
+        self.app.dependency_overrides[REGISTRATION] = lambda: self.other
         self.assertEqual((await self.client.get('/student-registration/requests')).json(), [])
         self.assertEqual((await self.client.put(f'/student-registration/forms/{self.form["id"]}', json={"title": "hack"})).status_code, 404)
         self.assertEqual((await self.client.post(f'/student-registration/requests/{rid}/approve', json=self.approval())).status_code, 409)
@@ -260,10 +262,10 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             await self.client.post(self.public, json={"name": "test", "answers": {"1": "مبتدئ"}})
         self.assertEqual((await self.client.post(self.public, json={"name": "test"})).status_code, 429)
 
-    def test_all_management_endpoints_require_tenant_admin(self):
+    def test_all_management_endpoints_require_registration_permission(self):
         for route in intake.router.routes:
             if '/public/' not in route.path:
-                self.assertIn(require_tenant_admin, [d.call for d in route.dependant.dependencies])
+                self.assertIn(REGISTRATION, [d.call for d in route.dependant.dependencies])
 
 
 def alembic_head():
