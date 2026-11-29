@@ -439,3 +439,14 @@ class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
         self.sent.side_effect = RuntimeError("boom")
         await self.assert_http(502, comp.send_whatsapp_now(competition_id, self.db, self.admin))
         await self.assert_http(404, comp.send_whatsapp_now(competition_id, self.db, self.other))
+
+
+class WhatSendMediaUrlTests(unittest.TestCase):
+    def test_media_url_is_derived_from_whichever_saved_url_has_the_api_prefix(self):
+        from app.integrations import whatsend_media_url
+        host = "https://whatsend.example"
+        self.assertEqual(whatsend_media_url(f"{host}/api/send"), f"{host}/api/send/media")
+        self.assertEqual(whatsend_media_url(f"{host}/api/send/"), f"{host}/api/send/media")
+        # Bare host saved as the send URL, full groups URL saved separately (production shape).
+        self.assertEqual(whatsend_media_url(host, f"{host}/api/groups"), f"{host}/api/send/media")
+        self.assertEqual(whatsend_media_url(f"{host}/", ""), f"{host}/api/send/media")

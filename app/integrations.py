@@ -84,19 +84,30 @@ async def validate_whatsend_url(url: str) -> str:
     return url
 
 
-def whatsend_media_url(api_url: str) -> str:
-    """WhatSend serves media sends next to text sends: .../api/send -> .../api/send/media."""
-    return api_url.rstrip("/") + "/media"
+def whatsend_media_url(api_url: str, groups_url: str = "") -> str:
+    """WhatSend's media endpoint is <base>/api/send/media, next to <base>/api/send and <base>/api/groups.
+
+    Tenants save URLs in different shapes (full send URL, bare host, or only a full groups URL),
+    so derive it from whichever saved URL reveals the API prefix.
+    """
+    api_url = api_url.rstrip("/")
+    if urlparse(api_url).path.endswith("/send"):
+        return f"{api_url}/media"
+    groups_url = groups_url.rstrip("/")
+    if urlparse(groups_url).path.endswith("/groups"):
+        return f"{groups_url.removesuffix('/groups')}/send/media"
+    parsed = urlparse(api_url)
+    return f"{parsed.scheme}://{parsed.netloc}/api/send/media"
 
 
 async def send_whatsend_group_image(tahfiz: Tahfiz, group_id: str, image: bytes, filename: str,
                                     caption: str = "", idempotency_key: str | None = None) -> None:
     if not tahfiz.whatsend_enabled:
         raise ValueError("تكامل واتساب غير مفعّل")
-    api_url, _, api_key = tenant_whatsend_config(tahfiz)
+    api_url, groups_url, api_key = tenant_whatsend_config(tahfiz)
     if not api_key:
         raise RuntimeError("مفتاح WhatSend API غير مضبوط")
-    media_url = whatsend_media_url(api_url)
+    media_url = whatsend_media_url(api_url, groups_url)
     await validate_whatsend_url(media_url)
     headers = {"Authorization": f"Bearer {api_key}"}
     if idempotency_key:
