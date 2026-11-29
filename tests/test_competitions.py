@@ -304,6 +304,7 @@ class CompetitionMigrationTests(unittest.TestCase):
             module = importlib.import_module("migrations.versions.20261125_37_competitions")
             photos = importlib.import_module("migrations.versions.20261126_38_competition_photos")
             whatsapp = importlib.import_module("migrations.versions.20261129_40_competition_whatsapp")
+            caption = importlib.import_module("migrations.versions.20261129_41_competition_whatsapp_caption")
             with Operations.context(MigrationContext.configure(connection)):
                 module.upgrade(); module.upgrade()
                 # A competition created before photos existed.
@@ -313,6 +314,7 @@ class CompetitionMigrationTests(unittest.TestCase):
                     " '2026-11-01', '2026-11-30', 'active', 1, 0, 'short', 10, 1, '2026-11-01', '2026-11-01')"))
                 photos.upgrade(); photos.upgrade()
                 whatsapp.upgrade(); whatsapp.upgrade()
+                caption.upgrade(); caption.upgrade()
                 schema = inspect(connection)
                 for model in models:
                     self.assertEqual({c["name"] for c in schema.get_columns(model.__tablename__)},
@@ -324,6 +326,8 @@ class CompetitionMigrationTests(unittest.TestCase):
                 self.assertEqual(connection.execute(select(Competition.__table__.c.whatsapp_group_id,
                                                            Competition.__table__.c.whatsapp_timezone)).one(),
                                  (None, "Africa/Cairo"))
+                caption.downgrade()
+                self.assertNotIn("whatsapp_caption", {c["name"] for c in inspect(connection).get_columns("competitions")})
                 whatsapp.downgrade()
                 self.assertNotIn("whatsapp_group_id", {c["name"] for c in inspect(connection).get_columns("competitions")})
                 photos.downgrade()
@@ -388,6 +392,12 @@ class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
         data = await self.configure(competition_id, send_time="09:00")
         self.assertIsNone(data["whatsapp_last_sent_on"])
         self.assertNotIn("whatsapp_group_id", (await self.detail(competition_id, self.sheikh))["competition"])
+        data = await comp.set_whatsapp(competition_id, comp.WhatsAppInput(
+            group_id="group-1", send_time="09:00", caption="  ما شاء الله {المسابقة}  "), self.db, self.admin)
+        self.assertEqual(data["whatsapp_caption"], "ما شاء الله {المسابقة}")
+        data = await comp.set_whatsapp(competition_id, comp.WhatsAppInput(group_id="group-1", send_time="09:00", caption=" "),
+                                       self.db, self.admin)
+        self.assertIsNone(data["whatsapp_caption"])  # blank falls back to the default caption
 
     async def test_scheduler_sends_once_per_day_after_the_send_time(self):
         competition_id, ids = await self.active_with_roster()
@@ -477,3 +487,25 @@ class WhatSendImageSendTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(key.isascii() and key.isprintable() and 0 < len(key) <= 128 for key in keys))
         self.assertNotEqual(keys[0], keys[1])
         self.assertEqual(keys[2], "daily-1")
+
+
+class WhatsAppCaptionAndRowsTests(unittest.TestCase):
+    def test_caption_template_placeholders_and_defaults(self):
+        values = dict(title="رجال الفجر", day_label="الترتيب حتى ٢٠ نوفمبر", link="https://x/l")
+        self.assertEqual(cw.render_caption(None, **values), "🏆 رجال الفجر\nالترتيب حتى ٢٠ نوفمبر\nhttps://x/l")
+        self.assertEqual(cw.render_caption(None, **{**values, "link": ""}), "🏆 رجال الفجر\nالترتيب حتى ٢٠ نوفمبر")
+        self.assertEqual(cw.render_caption("بارك الله فيكم\n\n{الرابط}\n\n{المسابقة}", **{**values, "link": ""}),
+                         "بارك الله فيكم\n\nرجال الفجر")
+        self.assertLessEqual(len(cw.render_caption("ا" * 1000, **values).encode()), cw.CAPTION_MAX_BYTES)
+
+    @staticmethod
+    def ranked(points):
+        return [{"points": p, "rank": 1 + sum(q > p for q in points)} for p in points]
+
+    def test_poster_shows_top_ten_scorers_and_everyone_tied_with_tenth(self):
+        shown = lambda points: [r["points"] for r in cw.poster_rows(self.ranked(points))]
+        self.assertEqual(shown([9, 8, 8, 7, 6, 5, 4, 3, 2, 1, 1, 0]), [9, 8, 8, 7, 6, 5, 4, 3, 2, 1, 1])
+        self.assertEqual(shown([9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1]), [9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1])
+        self.assertEqual(shown([9, 8, 7, 6, 5, 4, 3, 2, 2, 1, 1]), [9, 8, 7, 6, 5, 4, 3, 2, 2, 1, 1])
+        self.assertEqual(shown([11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2])
+        self.assertEqual(shown([3, 0, 0]), [3])

@@ -1283,6 +1283,8 @@ class Competition(Base):
     whatsapp_timezone: Mapped[str] = mapped_column(String(64), default="Africa/Cairo", nullable=False)
     whatsapp_last_sent_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     whatsapp_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Caption template with {المسابقة} {التاريخ} {الرابط}; NULL uses the default caption.
+    whatsapp_caption: Mapped[str | None] = mapped_column(Text, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

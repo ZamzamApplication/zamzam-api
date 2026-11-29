@@ -109,9 +109,13 @@ class WhatsAppInput(StrictInput):
     group_id: str | None = Field(default=None, max_length=255)
     send_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     timezone: str = Field(default="Africa/Cairo", max_length=64)
+    caption: str | None = Field(default=None, max_length=1000)
 
     @model_validator(mode="after")
     def valid_timezone(self):
+        self.caption = (self.caption or "").strip() or None
+        if self.caption and len(self.caption.encode()) > 1000:
+            raise ValueError("الرسالة طويلة جداً")
         try:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError):
@@ -150,6 +154,7 @@ def competition_json(competition: Competition, include_link: bool) -> dict:
             "whatsapp_timezone": competition.whatsapp_timezone,
             "whatsapp_last_sent_on": competition.whatsapp_last_sent_on,
             "whatsapp_last_error": competition.whatsapp_last_error,
+            "whatsapp_caption": competition.whatsapp_caption,
         })
     return data
 
@@ -425,6 +430,7 @@ async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSessio
     competition.whatsapp_group_id = body.group_id
     competition.whatsapp_send_time = body.send_time
     competition.whatsapp_timezone = body.timezone
+    competition.whatsapp_caption = body.caption
     if changed:
         competition.whatsapp_last_error = None
         # A time already passed today starts tomorrow, so saving never triggers a surprise post.
@@ -434,7 +440,7 @@ async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSessio
         else:
             competition.whatsapp_last_sent_on = None
     audit(db, context, "whatsapp_changed", competition_id, group_id=body.group_id, send_time=body.send_time,
-          timezone=body.timezone)
+          timezone=body.timezone, caption=body.caption)
     await db.commit()
     return competition_json(competition, True)
 

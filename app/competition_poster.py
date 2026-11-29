@@ -215,8 +215,11 @@ def podium_order(rows: list[dict]) -> list[dict]:
 
 
 def render_standings_poster(*, title: str, status: str, start_date: date, end_date: date,
-                            standings: list[dict], names: str) -> bytes:
-    """Render the poster as a JPEG (WhatsApp recompresses images anyway; gradients bloat PNGs)."""
+                            standings: list[dict], names: str, participant_count: int | None = None) -> bytes:
+    """Render the poster as a JPEG (WhatsApp recompresses images anyway; gradients bloat PNGs).
+
+    participant_count is the whole roster for the footer when standings is a filtered subset.
+    """
     if not features.check("raqm"):
         raise RuntimeError("Pillow raqm layout is unavailable; Arabic text cannot be shaped")
     any_points = any(row["points"] > 0 for row in standings)
@@ -357,7 +360,7 @@ def render_standings_poster(*, title: str, status: str, start_date: date, end_da
 
     divider(img, H - 120, 220)
     text(ImageDraw.Draw(img, "RGBA"), (W / 2, H - 80),
-         f"من {ar_date(start_date)} إلى {ar_date(end_date)}  ·  {ar_num(len(standings))} متسابق", font(24, 700), rgba("#ffe9a8"))
+         f"من {ar_date(start_date)} إلى {ar_date(end_date)}  ·  {ar_num(participant_count if participant_count is not None else len(standings))} متسابق", font(24, 700), rgba("#ffe9a8"))
 
     out = io.BytesIO()
     img.save(out, "JPEG", quality=90)
