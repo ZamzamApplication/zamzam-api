@@ -39,8 +39,8 @@ def render_caption(template: str | None, *, title: str, day_label: str, link: st
 
 
 def poster_rows(standings: list[dict]) -> list[dict]:
-    """Scorers ranked in the top ten. Ranks are shared on ties (1, 2, 2, 4), so everyone tied with
-    tenth place is included rather than cut arbitrarily; the image may show more than ten."""
+    """Scorers in the top ten places. Ranks are dense (1, 2, 2, 3), so this is everyone in the ten
+    highest score levels; the image may show more than ten rows (the poster caps its own list)."""
     return [row for row in standings if row["points"] > 0 and row["rank"] <= POSTER_TOP]
 
 

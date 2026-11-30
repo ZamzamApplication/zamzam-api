@@ -168,8 +168,8 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         await self.mark(competition_id, [ids[3]], START)
         await self.mark(competition_id, [ids[3]], START + timedelta(days=5))
         standings = {row["student_id"]: row for row in (await self.detail(competition_id))["standings"]}
-        self.assertEqual([standings[s]["rank"] for s in (1, 2, 3, 4)], [1, 1, 3, 4])
-        self.assertEqual([standings[s]["trophy"] for s in (1, 2, 3, 4)], ["gold", "gold", "bronze", None])
+        self.assertEqual([standings[s]["rank"] for s in (1, 2, 3, 4)], [1, 1, 2, 3])
+        self.assertEqual([standings[s]["trophy"] for s in (1, 2, 3, 4)], ["gold", "gold", "silver", None])
         self.assertEqual(standings[1]["best_streak"], 3)
         self.assertEqual(standings[3]["best_streak"], 1)
         self.assertEqual([standings[s]["completed"] for s in (1, 3, 4)], [True, False, False])
@@ -504,7 +504,8 @@ class WhatsAppCaptionAndRowsTests(unittest.TestCase):
 
     @staticmethod
     def ranked(points):
-        return [{"points": p, "rank": 1 + sum(q > p for q in points)} for p in points]
+        levels = sorted(set(points), reverse=True)
+        return [{"points": p, "rank": levels.index(p) + 1} for p in points]
 
     def test_poster_shows_top_ten_scorers_and_everyone_tied_with_tenth(self):
         shown = lambda points: [r["points"] for r in cw.poster_rows(self.ranked(points))]

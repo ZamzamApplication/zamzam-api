@@ -173,7 +173,8 @@ def best_streak(days: list[date]) -> int:
 
 
 def compute_standings(competition: Competition, participants, entries) -> list[dict]:
-    """Competition ranking: ties share a rank (1, 1, 3) and every tied leader gets the same trophy."""
+    """Dense ranking: ties share a rank and the next score takes the next rank (1, 1, 2), so every
+    tied leader gets the same trophy and each distinct score level is its own place."""
     by_participant: dict[int, list[CompetitionEntry]] = {}
     for entry in entries:
         by_participant.setdefault(entry.participant_id, []).append(entry)
@@ -191,8 +192,9 @@ def compute_standings(competition: Competition, participants, entries) -> list[d
         })
     rows.sort(key=lambda row: (-row["points"], -row["best_streak"], row["name"], row["participant_id"]))
     threshold = competition.completion_threshold
+    place = {points: index + 1 for index, points in enumerate(sorted({row["points"] for row in rows}, reverse=True))}
     for row in rows:
-        row["rank"] = 1 + sum(1 for other in rows if other["points"] > row["points"])
+        row["rank"] = place[row["points"]]
         row["trophy"] = TROPHIES.get(row["rank"]) if row["points"] > 0 else None
         row["completed"] = bool(threshold) and row["points"] >= threshold
     return rows
