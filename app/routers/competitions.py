@@ -10,13 +10,13 @@ from datetime import date, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.competition_whatsapp import competition_local_now, send_competition_poster
+from app.competition_whatsapp import competition_local_now, generate_competition_poster, send_competition_poster
 from app.config import settings
 from app.database import get_db
 from app.media import signed_media_url
@@ -419,6 +419,19 @@ async def set_public_link(competition_id: int, body: PublicLinkInput, db: AsyncS
     audit(db, context, "public_link_changed", competition_id, enabled=body.enabled, regenerated=body.regenerate)
     await db.commit()
     return competition_json(competition, True)
+
+
+@router.get("/{competition_id}/poster")
+async def competition_poster(competition_id: int, db: AsyncSession = Depends(get_db),
+                             context: TenantContext = Depends(require_permission("competitions.view"))):
+    competition = await get_competition(db, context, competition_id)
+    if competition.status == "draft" and not is_admin(context):
+        raise HTTPException(404, "المسابقة غير موجودة")
+    image = await generate_competition_poster(db, competition)
+    return Response(image, media_type="image/jpeg", headers={
+        "Cache-Control": "no-store",
+        "Content-Disposition": f'attachment; filename="competition-{competition.id}.jpg"',
+    })
 
 
 @router.put("/{competition_id}/whatsapp")

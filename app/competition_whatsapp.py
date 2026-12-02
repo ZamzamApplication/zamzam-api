@@ -48,19 +48,25 @@ def competition_local_now(competition: Competition) -> datetime:
     return datetime.now(ZoneInfo(competition.whatsapp_timezone or "Africa/Cairo"))
 
 
-async def send_competition_poster(db, competition: Competition, tahfiz: Tahfiz, day: date,
-                                  idempotency_key: str | None = None) -> None:
-    # Imported lazily: the router imports this module for its endpoints.
-    from app.routers.competitions import compute_standings, load_roster, public_url
+async def generate_competition_poster(db, competition: Competition) -> bytes:
+    """Shared image for manual export and WhatsApp delivery, without sending anything."""
+    from app.routers.competitions import compute_standings, load_roster
 
-    if not competition.whatsapp_group_id:
-        raise ValueError("اختر مجموعة واتساب أولاً")
     participants, entries = await load_roster(db, competition.tahfiz_id, competition.id)
     standings = compute_standings(competition, participants, entries)
-    image = await asyncio.to_thread(
+    return await asyncio.to_thread(
         render_standings_poster, title=competition.title, status=competition.status,
         start_date=competition.start_date, end_date=competition.end_date,
         standings=poster_rows(standings), names=competition.name_display, participant_count=len(standings))
+
+
+async def send_competition_poster(db, competition: Competition, tahfiz: Tahfiz, day: date,
+                                  idempotency_key: str | None = None) -> None:
+    from app.routers.competitions import public_url
+
+    if not competition.whatsapp_group_id:
+        raise ValueError("اختر مجموعة واتساب أولاً")
+    image = await generate_competition_poster(db, competition)
     caption = render_caption(
         competition.whatsapp_caption, title=competition.title,
         day_label="النتائج النهائية" if competition.status == "ended" else f"الترتيب حتى {ar_date(day)}",

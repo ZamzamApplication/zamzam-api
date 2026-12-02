@@ -174,6 +174,28 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(standings[3]["best_streak"], 1)
         self.assertEqual([standings[s]["completed"] for s in (1, 3, 4)], [True, False, False])
 
+    async def test_manual_poster_matches_whatsapp_without_integration(self):
+        competition_id, ids = await self.active_with_roster()
+        await self.mark(competition_id, [ids[1]], TODAY)
+        competition = self.session.get(Competition, competition_id)
+        with mock.patch.object(cw, "render_standings_poster", return_value=b"jpeg-image") as render, \
+                mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as send:
+            response = await comp.competition_poster(competition_id, self.db, self.admin)
+            self.assertEqual(response.body, b"jpeg-image")
+            self.assertEqual(response.media_type, "image/jpeg")
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            send.assert_not_awaited()
+            manual_args = render.call_args
+            self.assertEqual(len(manual_args.kwargs["standings"]), 1)
+            self.assertEqual(manual_args.kwargs["names"], competition.name_display)
+            competition.whatsapp_group_id = "group-1"
+            await cw.send_competition_poster(self.db, competition, self.admin.tahfiz, TODAY)
+            self.assertEqual(render.call_args, manual_args)
+            self.assertEqual(send.call_args.args[2], response.body)
+        await self.assert_http(404, comp.competition_poster(competition_id, self.db, self.other))
+        draft_id = await self.create()
+        await self.assert_http(404, comp.competition_poster(draft_id, self.db, self.sheikh))
+
     async def test_sheikh_records_only_own_students_and_cannot_manage(self):
         competition_id, ids = await self.active_with_roster()
         detail = await self.detail(competition_id, self.sheikh)
