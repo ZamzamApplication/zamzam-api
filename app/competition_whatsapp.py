@@ -7,40 +7,61 @@ worker never double-posts; failures are recorded on the competition for admins t
 """
 import asyncio
 import logging
-import re
 from datetime import date, datetime
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select, update
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.competition_poster import ar_date, render_standings_poster
 from app.database import async_session
 from app.integrations import send_whatsend_group_image
-from app.models import Competition, Tahfiz, TahfizStatus
+from app.models import Competition, CompetitionEntry, CompetitionParticipant, Student, Tahfiz, TahfizStatus
 
 logger = logging.getLogger(__name__)
 
-POSTER_TOP = 10
+POSTER_TOP = 3
 CAPTION_MAX_BYTES = 1024  # WhatSend/WhatsApp caption limit
-DEFAULT_CAPTION = "🏆 {المسابقة}\n{التاريخ}\n{الرابط}"
-CAPTION_PLACEHOLDERS = ("{المسابقة}", "{التاريخ}", "{الرابط}")
+def attendance_message(day: date, names: list[str]) -> str:
+    lines = [f"{index}- {' '.join(name.split())}" for index, name in enumerate(names, 1)]
+    return "\n".join([f"رجال الفجر - {ar_date(day, western_digits=True)}:", *(lines or ["لا توجد تسجيلات للفجر في هذا اليوم."])])
 
 
-def render_caption(template: str | None, *, title: str, day_label: str, link: str) -> str:
-    """Fill the admin's caption template; blank runs left by an empty placeholder are collapsed."""
-    text = template or DEFAULT_CAPTION
-    for placeholder, value in zip(CAPTION_PLACEHOLDERS, (title, day_label, link)):
-        text = text.replace(placeholder, value)
-    text = re.sub(r"\n[ \t]*(\n[ \t]*)+\n", "\n\n", text).strip()
-    encoded = text.encode()
-    if len(encoded) > CAPTION_MAX_BYTES:
-        text = encoded[:CAPTION_MAX_BYTES - 3].decode(errors="ignore") + "…"
-    return text
+async def competition_attendance_message(db, competition: Competition, day: date) -> str:
+    names = (await db.execute(select(CompetitionParticipant.name).join(
+        CompetitionEntry, CompetitionEntry.participant_id == CompetitionParticipant.id,
+    ).where(
+        CompetitionParticipant.tahfiz_id == competition.tahfiz_id,
+        CompetitionParticipant.competition_id == competition.id,
+        CompetitionEntry.tahfiz_id == competition.tahfiz_id,
+        CompetitionEntry.competition_id == competition.id,
+        CompetitionEntry.entry_date == day,
+    ).order_by(CompetitionParticipant.name, CompetitionParticipant.id))).scalars().all()
+    return attendance_message(day, list(names))
+
+
+def split_attendance_message(message: str) -> list[str]:
+    """Keep the numbering and every name when a WhatsApp caption reaches its byte limit."""
+    chunks = [""]
+    for line in message.splitlines():
+        # A legacy name can be longer than one message. Split at Unicode character boundaries.
+        while len(line.encode()) > CAPTION_MAX_BYTES:
+            part = line.encode()[:CAPTION_MAX_BYTES].decode(errors="ignore")
+            if not chunks[-1]:
+                chunks.pop()
+            chunks.extend((part, ""))
+            line = line[len(part):]
+        joined = f"{chunks[-1]}\n{line}" if chunks[-1] else line
+        if len(joined.encode()) <= CAPTION_MAX_BYTES:
+            chunks[-1] = joined
+        else:
+            chunks.append(line)
+    return chunks
 
 
 def poster_rows(standings: list[dict]) -> list[dict]:
-    """Scorers in the top ten places. Ranks are dense (1, 2, 2, 3), so this is everyone in the ten
-    highest score levels; the image may show more than ten rows (the poster caps its own list)."""
+    """Include everyone tied in the first three places."""
     return [row for row in standings if row["points"] > 0 and row["rank"] <= POSTER_TOP]
 
 
@@ -48,31 +69,50 @@ def competition_local_now(competition: Competition) -> datetime:
     return datetime.now(ZoneInfo(competition.whatsapp_timezone or "Africa/Cairo"))
 
 
-async def generate_competition_poster(db, competition: Competition) -> bytes:
-    """Shared image for manual export and WhatsApp delivery, without sending anything."""
-    from app.routers.competitions import compute_standings, load_roster
+def clamp_competition_day(competition: Competition, day: date) -> date:
+    return max(competition.start_date, min(day, competition.end_date))
 
-    participants, entries = await load_roster(db, competition.tahfiz_id, competition.id)
-    standings = compute_standings(competition, participants, entries)
-    return await asyncio.to_thread(
-        render_standings_poster, title=competition.title, status=competition.status,
-        start_date=competition.start_date, end_date=competition.end_date,
-        standings=poster_rows(standings), names=competition.name_display, participant_count=len(standings))
+
+async def generate_competition_poster(db, competition: Competition, day: date, week_start_day: int,
+                                      *, photo_scope: ColumnElement[bool] | None = None) -> tuple[bytes, str]:
+    """Render the poster and format the caption from the same snapshot of the entries."""
+    from app.routers.competitions import compute_standings, load_roster, week_range
+
+    start, _ = week_range(competition, day, week_start_day)
+    participants, entries = await load_roster(db, competition.tahfiz_id, competition.id, dates=(start, day))
+    standings = poster_rows(compute_standings(competition, participants, entries, weekly=True))
+    attended = {entry.participant_id for entry in entries if entry.entry_date == day}
+    message = attendance_message(day, [participant.name for participant in participants if participant.id in attended])
+    student_ids = {row["student_id"] for row in standings if row["student_id"] is not None}
+    if student_ids:
+        photo_query = select(Student.id, Student.profile_pic).where(
+            Student.tahfiz_id == competition.tahfiz_id, Student.id.in_(student_ids))
+        if photo_scope is not None:
+            photo_query = photo_query.where(photo_scope)
+        photos = dict((await db.execute(photo_query)).all())
+        for row in standings:
+            row["photo"] = photos.get(row["student_id"])
+    image = await asyncio.to_thread(
+        render_standings_poster, day=day, standings=standings, names=competition.name_display,
+        tahfiz_id=competition.tahfiz_id)
+    return image, message
 
 
 async def send_competition_poster(db, competition: Competition, tahfiz: Tahfiz, day: date,
                                   idempotency_key: str | None = None) -> None:
-    from app.routers.competitions import public_url
+    from app.routers.management import send_whatsend_group_message
 
     if not competition.whatsapp_group_id:
         raise ValueError("اختر مجموعة واتساب أولاً")
-    image = await generate_competition_poster(db, competition)
-    caption = render_caption(
-        competition.whatsapp_caption, title=competition.title,
-        day_label="النتائج النهائية" if competition.status == "ended" else f"الترتيب حتى {ar_date(day)}",
-        link=public_url(competition) if competition.public_enabled and competition.public_token else "")
+    day = clamp_competition_day(competition, day)
+    image, message = await generate_competition_poster(db, competition, day, tahfiz.week_start_day)
+    caption, *extra = split_attendance_message(message)
+    key = idempotency_key or f"zamzam-competition-{competition.id}-{uuid4().hex}"
     await send_whatsend_group_image(tahfiz, competition.whatsapp_group_id, image, f"competition-{competition.id}-{day}.jpg",
-                                    caption, idempotency_key)
+                                    caption, key)
+    for index, message in enumerate(extra, 1):
+        await send_whatsend_group_message(tahfiz, competition.whatsapp_group_id, message,
+                                          idempotency_key=f"{key}-attendance-{index}")
 
 
 def is_due(competition: Competition, now: datetime) -> bool:

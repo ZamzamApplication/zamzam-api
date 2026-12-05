@@ -16,7 +16,8 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.competition_whatsapp import competition_local_now, generate_competition_poster, send_competition_poster
+from app.competition_whatsapp import (clamp_competition_day, competition_attendance_message, competition_local_now,
+                                      generate_competition_poster, send_competition_poster)
 from app.config import settings
 from app.database import get_db
 from app.media import signed_media_url
@@ -172,7 +173,7 @@ def best_streak(days: list[date]) -> int:
     return best
 
 
-def compute_standings(competition: Competition, participants, entries) -> list[dict]:
+def compute_standings(competition: Competition, participants, entries, *, weekly: bool = False) -> list[dict]:
     """Dense ranking: ties share a rank and the next score takes the next rank (1, 1, 2), so every
     tied leader gets the same trophy and each distinct score level is its own place."""
     by_participant: dict[int, list[CompetitionEntry]] = {}
@@ -191,13 +192,27 @@ def compute_standings(competition: Competition, participants, entries) -> list[d
             "best_streak": best_streak([entry.entry_date for entry in own]),
         })
     rows.sort(key=lambda row: (-row["points"], -row["best_streak"], row["name"], row["participant_id"]))
-    threshold = competition.completion_threshold
+    threshold = None if weekly else competition.completion_threshold
     place = {points: index + 1 for index, points in enumerate(sorted({row["points"] for row in rows}, reverse=True))}
     for row in rows:
         row["rank"] = place[row["points"]]
         row["trophy"] = TROPHIES.get(row["rank"]) if row["points"] > 0 else None
         row["completed"] = bool(threshold) and row["points"] >= threshold
     return rows
+
+
+def week_range(competition: Competition, day: date, week_start_day: int) -> tuple[date, date]:
+    """Intersect the Tahfiz calendar week with the competition dates (Sunday is 0)."""
+    weekday = (day.weekday() + 1) % 7
+    start = day - timedelta(days=(weekday - week_start_day) % 7)
+    return max(start, competition.start_date), min(start + timedelta(days=6), competition.end_date)
+
+
+def competition_week(competition: Competition, week: date | Literal["current"], week_start_day: int):
+    latest_day = clamp_competition_day(competition, competition_local_now(competition).date())
+    day = latest_day if week == "current" else max(competition.start_date, min(week, latest_day))
+    start, end = week_range(competition, day, week_start_day)
+    return {"start": start, "end": end, "latest_day": latest_day, "competition_start": competition.start_date}
 
 
 async def get_competition(db, context, competition_id) -> Competition:
@@ -226,13 +241,16 @@ async def lock_competition(db, context, competition_id, expected_version=None, a
     return await get_competition(db, context, competition_id)
 
 
-async def load_roster(db, tahfiz_id, competition_id):
+async def load_roster(db, tahfiz_id, competition_id, *, dates: tuple[date, date] | None = None):
     participants = (await db.execute(select(CompetitionParticipant).where(
         CompetitionParticipant.competition_id == competition_id,
         CompetitionParticipant.tahfiz_id == tahfiz_id).order_by(CompetitionParticipant.name, CompetitionParticipant.id))).scalars().all()
-    entries = (await db.execute(select(CompetitionEntry).where(
+    entries_query = select(CompetitionEntry).where(
         CompetitionEntry.competition_id == competition_id,
-        CompetitionEntry.tahfiz_id == tahfiz_id).order_by(CompetitionEntry.entry_date))).scalars().all()
+        CompetitionEntry.tahfiz_id == tahfiz_id)
+    if dates is not None:
+        entries_query = entries_query.where(CompetitionEntry.entry_date.between(*dates))
+    entries = (await db.execute(entries_query.order_by(CompetitionEntry.entry_date))).scalars().all()
     return participants, entries
 
 
@@ -277,7 +295,8 @@ async def competition_students(db: AsyncSession = Depends(get_db), context: Tena
 
 
 @router.get("/public/{token}")
-async def public_leaderboard(token: str, db: AsyncSession = Depends(get_db)):
+async def public_leaderboard(token: str, db: AsyncSession = Depends(get_db),
+                             week: date | Literal["current"] | None = None):
     """Unauthenticated, read-only leaderboard: display names and totals, plus photos only when opted in."""
     competition = await db.scalar(select(Competition).join(Tahfiz, Tahfiz.id == Competition.tahfiz_id).where(
         Competition.public_token == token, Competition.public_enabled.is_(True),
@@ -285,8 +304,11 @@ async def public_leaderboard(token: str, db: AsyncSession = Depends(get_db)):
     if competition is None:
         raise HTTPException(404, "لوحة المتصدرين غير متاحة")
     tahfiz = await db.get(Tahfiz, competition.tahfiz_id)
-    participants, entries = await load_roster(db, competition.tahfiz_id, competition.id)
-    standings = [row for row in compute_standings(competition, participants, entries) if row["points"] > 0]
+    period = competition_week(competition, week, tahfiz.week_start_day) if week is not None else None
+    dates = (period["start"], min(period["end"], period["latest_day"])) if period else None
+    participants, entries = await load_roster(db, competition.tahfiz_id, competition.id, dates=dates)
+    ranked = compute_standings(competition, participants, entries, weekly=period is not None)
+    standings = [row for row in ranked if row["points"] > 0]
     limit = competition.public_limit
     shown = [row for row in standings if not limit or row["rank"] <= limit]
     photos: dict[int, str | None] = {}
@@ -301,9 +323,10 @@ async def public_leaderboard(token: str, db: AsyncSession = Depends(get_db)):
         "tahfiz_name": tahfiz.name,
         "start_date": competition.start_date,
         "end_date": competition.end_date,
+        "week": period,
         "status": competition.status,
         "points_per_check": competition.points_per_check,
-        "completion_threshold": competition.completion_threshold,
+        "completion_threshold": competition.completion_threshold if period is None else None,
         "participant_count": len(participants),
         "hidden_count": len(participants) - len(shown),
         "updated_at": max((entry.recorded_at for entry in entries), default=competition.updated_at),
@@ -363,6 +386,7 @@ async def competition_detail(competition_id: int, db: AsyncSession = Depends(get
     markable = await markable_participant_ids(db, context, competition_id)
     return {
         "competition": competition_json(competition, is_admin(context)),
+        "local_date": competition_local_now(competition).date(),
         "participants": [{"id": p.id, "student_id": p.student_id, "name": p.name, "can_record": p.id in markable}
                          for p in participants],
         "entries": [{"participant_id": e.participant_id, "date": e.entry_date, "points": e.points} for e in entries],
@@ -421,17 +445,54 @@ async def set_public_link(competition_id: int, body: PublicLinkInput, db: AsyncS
     return competition_json(competition, True)
 
 
+def competition_poster_day(competition: Competition, on: date | None) -> date:
+    latest = clamp_competition_day(competition, competition_local_now(competition).date())
+    if on is None:
+        return latest
+    if not competition.start_date <= on <= latest:
+        raise HTTPException(422, "اختر تاريخاً ضمن أيام المسابقة حتى اليوم")
+    return on
+
+
 @router.get("/{competition_id}/poster")
 async def competition_poster(competition_id: int, db: AsyncSession = Depends(get_db),
-                             context: TenantContext = Depends(require_permission("competitions.view"))):
+                             context: TenantContext = Depends(require_permission("competitions.view")),
+                             on: date | None = None):
     competition = await get_competition(db, context, competition_id)
     if competition.status == "draft" and not is_admin(context):
         raise HTTPException(404, "المسابقة غير موجودة")
-    image = await generate_competition_poster(db, competition)
+    day = competition_poster_day(competition, on)
+    image, _ = await generate_competition_poster(db, competition, day, context.tahfiz.week_start_day,
+                                                 photo_scope=student_scope_clause(context))
     return Response(image, media_type="image/jpeg", headers={
         "Cache-Control": "no-store",
-        "Content-Disposition": f'attachment; filename="competition-{competition.id}.jpg"',
+        "Content-Disposition": f'attachment; filename="competition-{competition.id}-{day}.jpg"',
     })
+
+
+@router.get("/{competition_id}/poster/message")
+async def competition_poster_message(competition_id: int, db: AsyncSession = Depends(get_db),
+                                     context: TenantContext = Depends(require_permission("competitions.view")),
+                                     on: date | None = None):
+    competition = await get_competition(db, context, competition_id)
+    if competition.status == "draft" and not is_admin(context):
+        raise HTTPException(404, "المسابقة غير موجودة")
+    day = competition_poster_day(competition, on)
+    message = await competition_attendance_message(db, competition, day)
+    return Response(message, media_type="text/plain", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/{competition_id}/standings")
+async def competition_standings(competition_id: int, db: AsyncSession = Depends(get_db),
+                                context: TenantContext = Depends(require_permission("competitions.view")),
+                                week: date | Literal["current"] = "current"):
+    competition = await get_competition(db, context, competition_id)
+    if competition.status == "draft" and not is_admin(context):
+        raise HTTPException(404, "المسابقة غير موجودة")
+    period = competition_week(competition, week, context.tahfiz.week_start_day)
+    dates = (period["start"], min(period["end"], period["latest_day"]))
+    participants, entries = await load_roster(db, context.tahfiz_id, competition.id, dates=dates)
+    return {"standings": compute_standings(competition, participants, entries, weekly=True), "week": period}
 
 
 @router.put("/{competition_id}/whatsapp")
@@ -459,20 +520,22 @@ async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSessio
 
 @router.post("/{competition_id}/whatsapp/send")
 async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_db),
-                            context: TenantContext = Depends(require_permission("competitions.manage"))):
+                            context: TenantContext = Depends(require_permission("competitions.manage")),
+                            on: date | None = None):
     from app.routers.management import whatsend_error
 
     competition = await get_competition(db, context, competition_id)
     if not competition.whatsapp_group_id:
         raise HTTPException(409, "اختر مجموعة واتساب أولاً")
+    day = competition_poster_day(competition, on)
     tahfiz = await db.get(Tahfiz, context.tahfiz_id)
     try:
-        await send_competition_poster(db, competition, tahfiz, competition_local_now(competition).date())
+        await send_competition_poster(db, competition, tahfiz, day)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except Exception as exc:
         raise HTTPException(502, f"تعذر الإرسال إلى واتساب: {whatsend_error(exc)}")
-    audit(db, context, "whatsapp_sent", competition_id, group_id=competition.whatsapp_group_id)
+    audit(db, context, "whatsapp_sent", competition_id, group_id=competition.whatsapp_group_id, date=day)
     await db.commit()
     return {"ok": True}
 

@@ -574,17 +574,21 @@ async def validate_whatsend_setting_url(enabled: bool, url: str) -> None:
         await validate_whatsend_url(url)
 
 
-async def send_whatsend_group_message(tahfiz: Tahfiz, group_id: str, message: str) -> None:
+async def send_whatsend_group_message(tahfiz: Tahfiz, group_id: str, message: str, *,
+                                      idempotency_key: str | None = None) -> None:
     if not tahfiz.whatsend_enabled:
         raise ValueError("تكامل واتساب غير مفعّل")
     api_url, _, api_key = tenant_whatsend_config(tahfiz)
     if not api_key:
         raise RuntimeError("مفتاح WhatSend API غير مضبوط")
     await validate_whatsend_url(api_url)
+    headers = {"Authorization": f"Bearer {api_key}"}
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
             api_url,
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers=headers,
             json={"group_id": group_id, "message": message},
         )
         resp.raise_for_status()
