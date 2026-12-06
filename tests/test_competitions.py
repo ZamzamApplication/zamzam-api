@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import inspect as python_inspect
 import unittest
 from datetime import date, timedelta
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -608,6 +609,33 @@ class WhatsAppCaptionAndRowsTests(unittest.TestCase):
             self.assertIsNone(poster.profile_image("1/portrait.png", 2, (20, 20)))
             self.assertIsNone(poster.profile_image("../portrait.png", 1, (20, 20)))
             self.assertIsNone(poster.profile_image("https://example.com/photo.jpg", 1, (20, 20)))
+
+    def test_poster_keeps_large_ties_inside_their_podium_rank(self):
+        for counts in ((6,), (7,), (10, 10, 10), (24,)):
+            with self.subTest(counts=counts), \
+                 mock.patch.object(poster.features, "check", return_value=True), \
+                 mock.patch.object(poster, "label") as label, \
+                 mock.patch.object(poster, "draw_portrait") as draw:
+                rows = [{"rank": rank, "points": 7 - rank, "name": str(index)}
+                        for rank, count in enumerate(counts, 1) for index in range(count)]
+                result = poster.render_standings_poster(day=TODAY, standings=rows, names="full", tahfiz_id=1)
+                with Image.open(BytesIO(result)) as image:
+                    extension = image.height - poster.HEIGHT
+                    self.assertEqual(extension > 0, counts == (24,))
+                self.assertEqual([call.args[2] for call in draw.call_args_list], rows)
+                for call in draw.call_args_list:
+                    left, top, right, bottom = poster.PORTRAIT_AREAS[call.args[2]["rank"]]
+                    x, y, w, h = call.args[1]
+                    self.assertTrue(left <= x < x + w <= right)
+                    self.assertTrue(top <= y < y + h <= bottom + extension)
+                if counts == (10, 10, 10):
+                    for rank in (1, 2, 3):
+                        positions = [call.args[1][1] for call in draw.call_args_list if call.args[2]["rank"] == rank]
+                        self.assertEqual(positions, [positions[0]] * 5 + [positions[-1]] * 5)
+                        self.assertNotEqual(positions[0], positions[-1])
+                labels = [call.args[3] for call in label.call_args_list]
+                self.assertIn("حديث شريف", labels)
+                self.assertNotIn("المركز الأول", labels)
 
     @staticmethod
     def ranked(points):
