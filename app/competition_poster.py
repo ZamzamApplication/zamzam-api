@@ -12,18 +12,43 @@ from app.config import settings
 ASSET_DIR = Path(__file__).parent / "assets"
 FONT_PATH = ASSET_DIR / "fonts" / "Cairo.ttf"
 TEMPLATE_PATH = ASSET_DIR / "fajr-podium.png"
-# Portrait areas and point labels are positioned against the approved 1200×1310 template.
-WIDTH, HEIGHT = 1200, 1310
-PORTRAIT_AREAS = {1: (411, 725, 790, 950), 2: (74, 796, 373, 994), 3: (827, 804, 1128, 998)}
-SCORE_POSITIONS = {1: (601, 1170), 2: (220, 1189), 3: (982, 1189)}
+WIDTH, TEMPLATE_HEIGHT = 1200, 1310
+HEADER_HEIGHT = 128
+TEMPLATE_HEADER_END = 552
+GALLERY_STRETCH_START, GALLERY_STRETCH_END = 860, 925  # Straight sides above all three medals.
+GALLERY_EXTRA_HEIGHT = 385
+BASE_START = 955
+BASE_HEIGHT = 216
 RANK_COLORS = {1: "#ffe2a1", 2: "#e1ebf0", 3: "#ffd7b3"}
 INK = "#101f35"
 PORTRAIT_GAP = 8
-MIN_PORTRAIT_HEIGHT = 96
-GALLERY_STRETCH_START, GALLERY_STRETCH_END = 860, 925  # Straight sides above all three medals.
-HADITH_LINES = ("بشرِّ المشائينَ في الظلمِ إلى المساجدِ،", "بالنورِ التامِّ يومَ القيامةِ")
+MIN_PORTRAIT_SIZE = 64
+HADITH = "بشرِّ المشائينَ في الظلمِ إلى المساجدِ، بالنورِ التامِّ يومَ القيامةِ"
 AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 AR_MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
+
+
+def template_y(y: int) -> int:
+    offset = HEADER_HEIGHT - TEMPLATE_HEADER_END
+    if y >= GALLERY_STRETCH_END:
+        offset += GALLERY_EXTRA_HEIGHT
+    elif y > GALLERY_STRETCH_START:
+        offset += round(
+            (y - GALLERY_STRETCH_START) * GALLERY_EXTRA_HEIGHT
+            / (GALLERY_STRETCH_END - GALLERY_STRETCH_START)
+        )
+    if y > BASE_START:
+        y = BASE_START + round((y - BASE_START) * BASE_HEIGHT / (TEMPLATE_HEIGHT - BASE_START))
+    return y + offset
+
+
+HEIGHT = template_y(TEMPLATE_HEIGHT)
+PORTRAIT_AREAS = {
+    1: (411, template_y(725), 790, template_y(950)),
+    2: (74, template_y(796), 373, template_y(994)),
+    3: (827, template_y(804), 1128, template_y(998)),
+}
+SCORE_POSITIONS = {1: (601, template_y(1170)), 2: (220, template_y(1189)), 3: (982, template_y(1189))}
 
 
 def ar_num(value: int) -> str:
@@ -98,7 +123,7 @@ def draw_portrait(image: Image.Image, box: tuple[int, int, int, int], row: dict,
 
     cx = (left + right) // 2
     head = min(width, height) // 10
-    cy = top + height // 4
+    cy = top + height // 5
     draw.ellipse((cx - head, cy - head, cx + head, cy + head), fill="#546478")
     draw.rounded_rectangle((cx - head * 2, cy + head + 3, cx + head * 2, cy + head * 3),
                            radius=head, fill="#546478")
@@ -112,37 +137,51 @@ def draw_portrait(image: Image.Image, box: tuple[int, int, int, int], row: dict,
         label(draw, cx, line_y, " ".join(parts[:middle]), size, max_width=max_width, min_size=12)
         label(draw, cx, line_y + size + 4, " ".join(parts[middle:]), size, max_width=max_width, min_size=12)
     else:
-        label(draw, cx, top + height * 4 // 5, name, size, max_width=max_width, min_size=12)
+        label(draw, cx, top + height * 7 // 10, name, size, max_width=max_width, min_size=12)
 
 
 def portrait_grid(area: tuple[int, int, int, int], count: int) -> tuple[int, int]:
-    if count <= 6:
-        return min(3, count), 0
-    if count <= 10:
-        return (4 if count <= 8 else 5), 0
+    if not count:
+        return 0, 0
+
     left, top, right, bottom = area
-    columns = max(5, (right - left + PORTRAIT_GAP) // (64 + PORTRAIT_GAP))
+    width, height = right - left, bottom - top
+    max_columns = min(count, (width + PORTRAIT_GAP) // (MIN_PORTRAIT_SIZE + PORTRAIT_GAP))
+    # Add height only when even the widest grid would make the tiles too small.
+    lines = (count + max_columns - 1) // max_columns
+    extra_height = max(0, lines * (MIN_PORTRAIT_SIZE + PORTRAIT_GAP) - PORTRAIT_GAP - height)
+    columns = max(
+        range(1, max_columns + 1),
+        key=lambda columns: portrait_size(width, height + extra_height, count, columns),
+    )
+    return columns, extra_height
+
+
+def portrait_size(width: int, height: int, count: int, columns: int) -> int:
     lines = (count + columns - 1) // columns
-    required_height = lines * MIN_PORTRAIT_HEIGHT + (lines - 1) * PORTRAIT_GAP
-    return columns, max(0, required_height - (bottom - top))
+    return min((width + PORTRAIT_GAP) // columns, (height + PORTRAIT_GAP) // lines) - PORTRAIT_GAP
 
 
 def podium_canvas(extension: int) -> Image.Image:
     with Image.open(TEMPLATE_PATH) as template:
-        if not extension:
-            return template.convert("RGB")
         canvas = Image.new("RGB", (WIDTH, HEIGHT + extension))
         start, end = GALLERY_STRETCH_START, GALLERY_STRETCH_END
-        canvas.paste(template.crop((0, 0, WIDTH, start)), (0, 0))
+        # Continue the backdrop and outer border behind the compact header.
+        canvas.paste(template.crop((0, TEMPLATE_HEADER_END, WIDTH, TEMPLATE_HEADER_END + 1))
+                     .resize((WIDTH, HEADER_HEIGHT)), (0, 0))
+        canvas.paste(template.crop((0, TEMPLATE_HEADER_END, WIDTH, start)), (0, HEADER_HEIGHT))
         # Stretch the plain part of the backboards in bands to avoid allocating another tall canvas.
-        stretched_height = end - start + extension
+        gallery_top = template_y(start)
+        stretched_height = end - start + GALLERY_EXTRA_HEIGHT + extension
         scale = (end - start) / stretched_height
         for offset in range(0, stretched_height, 256):
             height = min(256, stretched_height - offset)
             band = template.resize((WIDTH, height), Image.Resampling.BILINEAR, box=(
                 0, start + offset * scale, WIDTH, start + (offset + height) * scale))
-            canvas.paste(band, (0, start + offset))
-        canvas.paste(template.crop((0, end, WIDTH, HEIGHT)), (0, end + extension))
+            canvas.paste(band, (0, gallery_top + offset))
+        canvas.paste(template.crop((0, end, WIDTH, BASE_START)), (0, template_y(end) + extension))
+        base = template.resize((WIDTH, BASE_HEIGHT), Image.Resampling.LANCZOS, box=(0, BASE_START, WIDTH, TEMPLATE_HEIGHT))
+        canvas.paste(base, (0, template_y(BASE_START) + extension))
         return canvas
 
 
@@ -151,15 +190,14 @@ def draw_grid(image: Image.Image, area: tuple[int, int, int, int], rows: list[di
     left, top, right, bottom = area
     gap = PORTRAIT_GAP
     lines = (len(rows) + columns - 1) // columns
-    height = min(211, (bottom - top - gap * (lines - 1)) // lines)
-    width = min(162, height, (right - left - gap * (columns - 1)) // columns)
-    y_start = top + (bottom - top - (height * lines + gap * (lines - 1))) // 2
+    size = portrait_size(right - left, bottom - top, len(rows), columns)
+    y_start = top + (bottom - top - (size * lines + gap * (lines - 1))) // 2
     for index, row in enumerate(rows):
         line, column = divmod(index, columns)
         count = min(columns, len(rows) - line * columns)
-        line_width = count * width + (count - 1) * gap
-        x_start = (left + right + line_width) // 2 - width
-        draw_portrait(image, (x_start - column * (width + gap), y_start + line * (height + gap), width, height),
+        line_width = count * size + (count - 1) * gap
+        x_start = (left + right + line_width) // 2 - size
+        draw_portrait(image, (x_start - column * (size + gap), y_start + line * (size + gap), size, size),
                       row, color, names, tahfiz_id)
 
 
@@ -172,11 +210,12 @@ def render_standings_poster(*, day: date, standings: list[dict], names: str, tah
     extension = max(extra_height for _, extra_height in grids.values())
     image = podium_canvas(extension)
     draw = ImageDraw.Draw(image)
-    label(draw, WIDTH // 2, 303, f"{ar_date(day)} {ar_num(day.year)}", 24, "#bff4df", max_width=190)
-    for y, line in zip((390, 450), HADITH_LINES):
-        label(draw, WIDTH // 2, y, line, 38, "#fff6df", weight=850, max_width=900)
-    draw.rounded_rectangle((481, 491, 722, 530), radius=19, fill="#073444", outline="#416b71")
-    label(draw, WIDTH // 2, 510, "حديث شريف", 22, "#bbecdf", max_width=200)
+    draw.rounded_rectangle((33, 16, 1167, 125), radius=22, fill="#093848", outline="#997c49", width=2)
+    draw.line((833, 35, 833, 106), fill="#997c49", width=2)
+    label(draw, 995, 56, "رجال الفجر", 48, "#ffdc87", max_width=290)
+    label(draw, 995, 99, f"{ar_date(day)} {ar_num(day.year)}", 20, "#bff4df", max_width=190)
+    label(draw, 433, 56, HADITH, 33, "#fff6df", weight=800, max_width=755)
+    label(draw, 433, 99, "حديث شريف", 19, "#bbecdf", max_width=200)
 
     for rank, rows in groups.items():
         left, top, right, bottom = PORTRAIT_AREAS[rank]
@@ -191,7 +230,7 @@ def render_standings_poster(*, day: date, standings: list[dict], names: str, tah
             points = "٠ نقطة"
         x, y = SCORE_POSITIONS[rank]
         y += extension
-        label(draw, x, y, points, 24, RANK_COLORS[rank], max_width=119)
+        label(draw, x, y, points, 17, RANK_COLORS[rank], max_width=119)
 
     out = io.BytesIO()
     image.save(out, "JPEG", quality=84 if extension else 91, optimize=True)

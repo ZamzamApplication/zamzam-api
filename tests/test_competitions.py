@@ -611,7 +611,7 @@ class WhatsAppCaptionAndRowsTests(unittest.TestCase):
             self.assertIsNone(poster.profile_image("https://example.com/photo.jpg", 1, (20, 20)))
 
     def test_poster_keeps_large_ties_inside_their_podium_rank(self):
-        for counts in ((6,), (7,), (10, 10, 10), (24,)):
+        for counts in ((6, 2, 2), (7,), (10, 10, 10), (0, 60, 0)):
             with self.subTest(counts=counts), \
                  mock.patch.object(poster.features, "check", return_value=True), \
                  mock.patch.object(poster, "label") as label, \
@@ -621,19 +621,21 @@ class WhatsAppCaptionAndRowsTests(unittest.TestCase):
                 result = poster.render_standings_poster(day=TODAY, standings=rows, names="full", tahfiz_id=1)
                 with Image.open(BytesIO(result)) as image:
                     extension = image.height - poster.HEIGHT
-                    self.assertEqual(extension > 0, counts == (24,))
+                    self.assertEqual(extension > 0, counts == (0, 60, 0))
                 self.assertEqual([call.args[2] for call in draw.call_args_list], rows)
                 for call in draw.call_args_list:
                     left, top, right, bottom = poster.PORTRAIT_AREAS[call.args[2]["rank"]]
                     x, y, w, h = call.args[1]
                     self.assertTrue(left <= x < x + w <= right)
                     self.assertTrue(top <= y < y + h <= bottom + extension)
-                if counts == (10, 10, 10):
-                    for rank in (1, 2, 3):
-                        positions = [call.args[1][1] for call in draw.call_args_list if call.args[2]["rank"] == rank]
-                        self.assertEqual(positions, [positions[0]] * 5 + [positions[-1]] * 5)
-                        self.assertNotEqual(positions[0], positions[-1])
+                    self.assertEqual(w, h)
+                    self.assertGreaterEqual(w, poster.MIN_PORTRAIT_SIZE)
+                    if counts == (6, 2, 2):
+                        self.assertGreaterEqual(w, 180 if call.args[2]["rank"] == 1 else 270)
                 labels = [call.args[3] for call in label.call_args_list]
+                title, hadith = [call.args for call in label.call_args_list if call.args[3] in ("رجال الفجر", poster.HADITH)]
+                self.assertEqual(title[2], hadith[2])
+                self.assertLess(title[2], poster.HEADER_HEIGHT)
                 self.assertIn("حديث شريف", labels)
                 self.assertNotIn("المركز الأول", labels)
 
