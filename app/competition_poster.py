@@ -104,6 +104,10 @@ def profile_image(reference: str | None, tahfiz_id: int, size: tuple[int, int], 
         if not parts or (len(parts) > 1 and parts[0] != str(tahfiz_id)):
             return None
         with Image.open(target) as image:
+            # Phone photos are often 12MP. Ask the JPEG decoder for roughly the
+            # card size first so a poster with many portraits does not decode
+            # every full-resolution image into memory at once.
+            image.draft("RGB", size)
             photo = ImageOps.exif_transpose(image).convert("RGB")
             if contain:
                 scale = min(size[0] / photo.width, size[1] / photo.height)

@@ -663,6 +663,16 @@ class WhatsAppCaptionAndRowsTests(unittest.TestCase):
             self.assertIsNone(poster.profile_image("../portrait.png", 1, (20, 20)))
             self.assertIsNone(poster.profile_image("https://example.com/photo.jpg", 1, (20, 20)))
 
+    def test_large_camera_photo_is_decoded_at_card_size(self):
+        with TemporaryDirectory() as folder, mock.patch.object(poster.settings, "UPLOAD_DIR", folder):
+            directory = Path(folder) / "1"
+            directory.mkdir()
+            Image.new("RGB", (3000, 2000), "red").save(directory / "camera.jpg", quality=90)
+            portrait = poster.profile_image("/uploads/1/camera.jpg", 1, (120, 120), contain=True)
+            self.assertEqual(portrait.size, (120, 80))
+            square = poster.profile_image("/uploads/1/camera.jpg", 1, (120, 120))
+            self.assertEqual(square.size, (120, 120))
+
     def test_daily_portrait_preserves_proportions_and_centers_the_whole_image(self):
         with TemporaryDirectory() as folder, mock.patch.object(poster.settings, "UPLOAD_DIR", folder), \
                 mock.patch.object(poster, "label"):
