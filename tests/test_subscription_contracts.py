@@ -36,7 +36,6 @@ class SubscriptionPeriodTests(unittest.TestCase):
             id=4,
             student_id=2,
             student_name="أحمد",
-            student_custom_id="A-1",
             student_phone="0100",
             sheikh_id_snapshot=8,
             sheikh_name="الشيخ محمود",
@@ -52,7 +51,6 @@ class SubscriptionPeriodTests(unittest.TestCase):
         )
         serialized = subscriptions.serialize_record(record)
         self.assertEqual(serialized["fee_minor"], 12500)
-        self.assertEqual(serialized["student_code"], "A-1")
         self.assertEqual(serialized["sheikh_id"], 8)
         self.assertIn("payment_date", serialized)
 

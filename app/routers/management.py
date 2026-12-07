@@ -982,7 +982,7 @@ async def sheikh_deletion_preview(
     return {
         "sheikh": {"id": sheikh.id, "name": sheikh.name},
         "students": [
-            {"id": student.id, "name": student.name, "student_id": student.student_id, "phone": student.phone, "status": student.status.value}
+            {"id": student.id, "name": student.name, "phone": student.phone, "status": student.status.value}
             for student in students
         ],
         "destination_sheikhs": [{"id": target.id, "name": target.name} for target in destinations],
@@ -1073,7 +1073,6 @@ async def get_sheikh_students(
             "id": r.id,
             "name": r.name,
             "phone": r.phone,
-            "student_id": r.student_id,
             "birthday": r.birthday.isoformat() if r.birthday else None,
             "profile_pic": signed_media_url(r.profile_pic, context.tahfiz_id),
             "status": r.status.value,
@@ -1158,7 +1157,6 @@ async def list_students(
             "id": s.id,
             "name": s.name,
             "phone": s.phone,
-            "student_id": s.student_id,
             "birthday": s.birthday.isoformat() if s.birthday else None,
             "profile_pic": signed_media_url(s.profile_pic, context.tahfiz_id),
             "status": s.status.value,
@@ -1252,7 +1250,6 @@ async def student_profile(
         "id": student.id,
         "name": student.name,
         "phone": student.phone,
-        "student_id": student.student_id,
         "birthday": student.birthday.isoformat() if student.birthday else None,
         "profile_pic": signed_media_url(student.profile_pic, context.tahfiz_id),
         "status": student.status.value,
@@ -1343,7 +1340,6 @@ async def create_student(
         client_request_id=body.client_request_id,
         name=body.name,
         phone=body.phone,
-        student_id=body.student_id,
         birthday=body.birthday,
         status=StudentStatus(body.status),
         registration_date=body.registration_date or date.today(),
@@ -1411,8 +1407,6 @@ async def update_student(
         student.name = body.name
     if body.phone is not None:
         student.phone = body.phone
-    if body.student_id is not None:
-        student.student_id = body.student_id
     if body.birthday is not None:
         student.birthday = body.birthday
     if body.profile_pic is not None:
@@ -2786,7 +2780,7 @@ async def export_tahfiz(
         ],
         "sheikhs": [{"id": row.id, "name": row.name, "phone": row.phone, "whatsapp_group_id": row.whatsapp_group_id} for row in sheikhs],
         "students": [{
-            "id": row.id, "name": row.name, "phone": row.phone, "student_id": row.student_id,
+            "id": row.id, "name": row.name, "phone": row.phone,
             "birthday": row.birthday.isoformat() if row.birthday else None, "profile_pic": row.profile_pic,
             "status": row.status.value, "registration_date": row.registration_date.isoformat() if row.registration_date else None,
             "sheikh_id": row.sheikh_id, "sort_order": row.sort_order,

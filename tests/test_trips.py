@@ -31,7 +31,7 @@ class TripTests(unittest.IsolatedAsyncioTestCase):
         self.session.add_all([
             User(id=1, username='admin', password_hash='unused', role=UserRole.admin, tahfiz_id=1),
             User(id=2, username='other', password_hash='unused', role=UserRole.admin, tahfiz_id=2),
-            Student(id=1, name='أحمد محمد', student_id='123', tahfiz_id=1),
+            Student(id=1, name='أحمد محمد', tahfiz_id=1),
             Student(id=2, name='علي حسن', tahfiz_id=1),
             Student(id=3, name='Other tenant', tahfiz_id=2),
         ])

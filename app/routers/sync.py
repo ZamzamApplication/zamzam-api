@@ -70,7 +70,6 @@ def serialize_student(row: Student) -> dict[str, Any]:
         "tahfiz_id": row.tahfiz_id,
         "name": row.name,
         "phone": row.phone,
-        "student_code": row.student_id,
         "birthday": row.birthday.isoformat() if row.birthday else None,
         "profile_pic": signed_media_url(row.profile_pic, row.tahfiz_id),
         "status": row.status.value,

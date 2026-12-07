@@ -224,7 +224,6 @@ class StudentOut(BaseModel):
     id: int
     name: str
     phone: str | None = None
-    student_id: str | None = None
     birthday: date | None = None
     profile_pic: str | None = None
     status: str = "مقيد"
@@ -374,7 +373,6 @@ class CreateSheikhRequest(BaseModel):
 class CreateStudentRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     phone: str | None = Field(default=None, max_length=20)
-    student_id: str | None = Field(default=None, max_length=50)
     birthday: date | None = None
     status: Literal["مقيد", "مستبعد", "منقطع", "ضيف", "غير مقيد"] = "مقيد"
     registration_date: date | None = None
@@ -547,7 +545,6 @@ class UpdateSheikhRequest(BaseModel):
 class UpdateStudentRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     phone: str | None = Field(default=None, max_length=20)
-    student_id: str | None = Field(default=None, max_length=50)
     birthday: date | None = None
     profile_pic: str | None = Field(default=None, max_length=1000)
     status: Literal["مقيد", "مستبعد", "منقطع", "ضيف", "غير مقيد"] | None = None

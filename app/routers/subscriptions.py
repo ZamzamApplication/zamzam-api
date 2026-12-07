@@ -54,7 +54,6 @@ def serialize_record(
         "id": record.id,
         "student_id": record.student_id,
         "student_name": record.student_name,
-        "student_code": record.student_custom_id,
         "student_phone": record.student_phone,
         "sheikh_id": record.sheikh_id_snapshot,
         "sheikh_name": record.sheikh_name,
@@ -144,7 +143,6 @@ async def ensure_subscription_records(
             student_id=student.id,
             student_snapshot_id=student.id,
             student_name=student.name,
-            student_custom_id=student.student_id,
             student_phone=student.phone,
             sheikh_id_snapshot=student.sheikh_id,
             sheikh_name=sheikh.name if sheikh else None,
@@ -245,7 +243,6 @@ def filtered_statement(
         like = f"%{term}%"
         statement = statement.where(or_(
             StudentSubscription.student_name.ilike(like),
-            StudentSubscription.student_custom_id.ilike(like),
             StudentSubscription.student_phone.ilike(like),
             StudentSubscription.sheikh_name.ilike(like),
         ))

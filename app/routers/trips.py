@@ -131,7 +131,7 @@ def trip_json(trip):
 
 
 def participant_json(participant):
-    return {key: getattr(participant, key) for key in ("id", "student_id", "group_id", "guardian_id", "is_adult", "kind", "name", "phone", "student_code", "sheikh_name",
+    return {key: getattr(participant, key) for key in ("id", "student_id", "group_id", "guardian_id", "is_adult", "kind", "name", "phone", "sheikh_name",
                                                       "fee_minor", "paid_minor", "payment_exempt", "exemption_reason", "active", "notes", "version")}
 
 
@@ -169,7 +169,7 @@ async def trip_students(db: AsyncSession = Depends(get_db), context: TenantConte
     rows = (await db.execute(select(Student, Sheikh.name).outerjoin(Sheikh,
         (Sheikh.id == Student.sheikh_id) & (Sheikh.tahfiz_id == context.tahfiz_id)).where(
         Student.tahfiz_id == context.tahfiz_id, Student.status.in_(ACTIVE_STUDENT_STATUSES)).order_by(Student.name, Student.id))).all()
-    return [{"id": student.id, "name": student.name, "phone": student.phone or "", "student_code": student.student_id or "",
+    return [{"id": student.id, "name": student.name, "phone": student.phone or "",
              "sheikh_name": sheikh or ""} for student, sheikh in rows]
 
 
@@ -220,7 +220,7 @@ async def add_participants(trip_id: int, body: RosterInput, db: AsyncSession = D
     if len(existing) + len(students) + len(body.guests) > 1000:
         raise HTTPException(409, "الحد الأقصى للمشاركين ١٠٠٠")
     people = [TripParticipant(tahfiz_id=context.tahfiz_id, trip_id=trip_id, student_id=student.id, kind="student",
-                name=student.name, phone=student.phone or "", student_code=student.student_id or "", sheikh_name=sheikh or "", fee_minor=trip.fee_minor, group_id=body.group_id, guardian_id=body.guardian_id)
+                name=student.name, phone=student.phone or "", sheikh_name=sheikh or "", fee_minor=trip.fee_minor, group_id=body.group_id, guardian_id=body.guardian_id)
               for student, sheikh in students]
     people.extend(TripParticipant(tahfiz_id=context.tahfiz_id, trip_id=trip_id, kind="guest", name=guest.name,
                                  phone=guest.phone, fee_minor=trip.fee_minor, group_id=body.group_id, is_adult=guest.is_adult,

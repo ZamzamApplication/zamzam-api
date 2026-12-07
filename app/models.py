@@ -690,7 +690,6 @@ class Student(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    student_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     birthday: Mapped[date | None] = mapped_column(Date, nullable=True)
     profile_pic: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[StudentStatus] = mapped_column(Enum(StudentStatus, values_callable=lambda x: [e.value for e in x]), default=StudentStatus.enrolled, nullable=False)
@@ -821,6 +820,8 @@ class StudentSubscription(Base):
     )
     student_snapshot_id: Mapped[int] = mapped_column(Integer, nullable=False)
     student_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # Legacy snapshot of the retired custom student number; kept only to preserve
+    # historical rows. It is never written or exposed by the application anymore.
     student_custom_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     student_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     sheikh_id_snapshot: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -1254,6 +1255,8 @@ class TripParticipant(Base):
     kind: Mapped[str] = mapped_column(String(12), default="student")
     name: Mapped[str] = mapped_column(String(120))
     phone: Mapped[str] = mapped_column(String(30), default="")
+    # Legacy snapshot of the retired custom student number; kept only to preserve
+    # historical rows. It is never written or exposed by the application anymore.
     student_code: Mapped[str] = mapped_column(String(50), default="")
     sheikh_name: Mapped[str] = mapped_column(String(120), default="")
     fee_minor: Mapped[int] = mapped_column(Integer, default=0)

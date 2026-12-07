@@ -1,4 +1,5 @@
 import importlib
+import json
 import os
 import sqlite3
 import subprocess
@@ -185,7 +186,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         return response.json()
 
     async def test_existing_student_fields_are_configurable_and_round_trip_through_approval(self):
-        fields = ["phone", "birthday", "student_id", "parent_phones", "sheikh_id", "category_ids",
+        fields = ["phone", "birthday", "parent_phones", "sheikh_id", "category_ids",
                   "registration_date", "status", "quran_progress_enabled"]
         saved = await self.configure_student_fields(fields, ["phone", "quran_progress_enabled"])
         self.assertEqual(saved['student_fields'], fields)
@@ -193,7 +194,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(public['required_student_fields'], ["phone", "quran_progress_enabled"])
         self.assertEqual(public['student_field_options'], {
             "sheikh_id": [{"id": 1, "name": "شيخ"}], "category_ids": [{"id": 1, "name": "مبتدئون"}]})
-        details = dict(phone="0123456789", birthday="2012-06-01", student_id="ST-42",
+        details = dict(phone="0123456789", birthday="2012-06-01",
                        registration_date="2026-11-01", status="ضيف", quran_progress_enabled=False,
                        sheikh_id=1, category_ids=[1],
                        parent_phones=[{"phone_number": "0109876543", "parent_type": "أم", "name": "فاطمة"}])
@@ -208,7 +209,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code, 200, result.text)
         async with self.sessions() as db:
             student = await db.get(Student, result.json()['student_id'])
-            self.assertEqual((student.student_id, student.phone, student.sheikh_id), ("ST-42", details['phone'], 1))
+            self.assertEqual((student.phone, student.sheikh_id), (details['phone'], 1))
             self.assertEqual(str(student.birthday), "2012-06-01")
             self.assertEqual(str(student.registration_date), "2026-11-01")
             self.assertEqual(student.status.value, "ضيف")
@@ -222,7 +223,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         await self.configure_student_fields(["phone", "quran_progress_enabled"], ["phone", "quran_progress_enabled"])
         base = {"name": "أحمد", "answers": {"1": "مبتدئ"}, "phone": "012345", "quran_progress_enabled": False}
         for update in [{"phone": " "}, {"phone": None}, {"quran_progress_enabled": None},
-                       {"student_id": "hidden"}, {"sheikh_id": 2}, {"category_ids": [2]},
+                       {"sheikh_id": 2}, {"category_ids": [2]},
                        {"custom_field_values": {"2": "private"}}]:
             response = await self.client.post(self.public, json={**base, **update})
             self.assertEqual(response.status_code, 422, response.text)
@@ -241,21 +242,38 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                 "title": "طلب", "student_fields": fields, "required_student_fields": required})
             self.assertEqual(response.status_code, 422)
 
+    async def test_retired_student_id_is_stripped_from_saved_form_configuration(self):
+        response = await self.client.put(f'/student-registration/forms/{self.form["id"]}', json={
+            "title": "طلب", "student_fields": ["phone", "student_id"],
+            "required_student_fields": ["student_id"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['student_fields'], ["phone"])
+        self.assertEqual(response.json()['required_student_fields'], [])
+
     async def test_admin_can_override_and_clear_submitted_student_details(self):
-        await self.configure_student_fields(["phone", "student_id", "sheikh_id", "category_ids"])
-        result = await self.client.post(self.public, json={"name": "أحمد", "phone": "123456", "student_id": "old",
+        await self.configure_student_fields(["phone", "sheikh_id", "category_ids"])
+        result = await self.client.post(self.public, json={"name": "أحمد", "phone": "123456",
             "sheikh_id": 1, "category_ids": [1], "answers": {"1": "مبتدئ"}})
         self.assertEqual(result.status_code, 201, result.text)
         row = (await self.client.get('/student-registration/requests')).json()[0]
         result = await self.client.post(f'/student-registration/requests/{row["id"]}/approve', json=self.approval(
-            phone=None, student_id="corrected", sheikh_id=None, category_ids=[]))
+            phone=None, sheikh_id=None, category_ids=[]))
         self.assertEqual(result.status_code, 200, result.text)
         async with self.sessions() as db:
             student = await db.get(Student, result.json()['student_id'])
             self.assertIsNone(student.phone)
             self.assertIsNone(student.sheikh_id)
-            self.assertEqual(student.student_id, "corrected")
             self.assertEqual(await db.scalar(select(func.count()).select_from(StudentCategoryMembership)), 0)
+
+    async def test_stale_public_form_student_id_is_ignored(self):
+        await self.configure_student_fields(["phone"])
+        result = await self.client.post(self.public, json={"name": "أحمد", "phone": "012345",
+            "student_id": "00", "answers": {"1": "مبتدئ"}})
+        self.assertEqual(result.status_code, 201, result.text)
+        row = (await self.client.get('/student-registration/requests')).json()[0]
+        self.assertNotIn('student_id', row['student_data'])
+        result = await self.client.post(f'/student-registration/requests/{row["id"]}/approve', json=self.approval())
+        self.assertEqual(result.status_code, 200, result.text)
 
     async def test_rate_limit(self):
         for _ in range(10):
@@ -289,11 +307,81 @@ class RegistrationMigrationTests(unittest.TestCase):
                     capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-            with sqlite3.connect(database) as conn:
+            conn = sqlite3.connect(database)
+            try:
                 self.assertEqual(conn.execute('SELECT version_num FROM alembic_version').fetchone()[0], alembic_head())
                 self.assertIn('progress_quality_options', {c[1] for c in conn.execute('PRAGMA table_info(tahfiz)')})
                 self.assertIsNotNone(conn.execute("SELECT name FROM sqlite_master WHERE name='student_registration_forms'").fetchone())
                 self.assertEqual(conn.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+            finally:
+                conn.close()
+
+    def test_legacy_custom_id_migration_rehouses_placeholders_and_drops_column(self):
+        migration = importlib.import_module('migrations.versions.20261206_43_remove_student_custom_id')
+        engine = create_engine('sqlite:///:memory:')
+        with engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE sheikhs (
+                    id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL, phone VARCHAR(20),
+                    whatsapp_group_id VARCHAR(255),
+                    attendance_all_students_access BOOLEAN NOT NULL DEFAULT 0,
+                    tahfiz_id INTEGER NOT NULL
+                )
+            """))
+            conn.execute(text("""
+                CREATE TABLE students (
+                    id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL, phone VARCHAR(20),
+                    student_id VARCHAR(50), status VARCHAR(20) NOT NULL DEFAULT 'مقيد',
+                    sheikh_id INTEGER, tahfiz_id INTEGER
+                )
+            """))
+            conn.execute(text("""
+                CREATE TABLE student_registration_forms (
+                    id INTEGER PRIMARY KEY, student_fields TEXT, required_student_fields TEXT
+                )
+            """))
+            conn.execute(text("INSERT INTO sheikhs (id, name, tahfiz_id) VALUES (5, 'الشيخ الحالي', 1)"))
+            conn.execute(text("""
+                INSERT INTO students (id, name, student_id, status, sheikh_id, tahfiz_id) VALUES
+                (1, 'A', '00', 'مقيد', NULL, 1),
+                (2, 'B', '77', 'مقيد', 5, 1),
+                (3, 'C', '00', 'منقطع', NULL, 2),
+                (4, 'D', '00', 'مقيد', NULL, NULL)
+            """))
+            conn.execute(text("""
+                INSERT INTO student_registration_forms (id, student_fields, required_student_fields)
+                VALUES (1, '["phone", "student_id"]', '["student_id"]')
+            """))
+            original = migration.op
+            migration.op = Operations(MigrationContext.configure(conn))
+            try:
+                migration.upgrade()
+                columns = {row[1] for row in conn.execute(text('PRAGMA table_info(students)'))}
+                self.assertNotIn('student_id', columns)
+                rows = dict(conn.execute(text(
+                    'SELECT id, sheikh_id FROM students')).fetchall())
+                self.assertEqual(rows[1], conn.execute(text(
+                    "SELECT id FROM sheikhs WHERE tahfiz_id = 1 AND name = 'اخر'")).scalar())
+                self.assertEqual(rows[2], 5)
+                self.assertEqual(rows[3], conn.execute(text(
+                    "SELECT id FROM sheikhs WHERE tahfiz_id = 2 AND name = 'اخر'")).scalar())
+                self.assertIsNone(rows[4])
+                statuses = dict(conn.execute(text('SELECT id, status FROM students')).fetchall())
+                self.assertEqual(statuses[1], 'غير مقيد')
+                self.assertEqual(statuses[2], 'مقيد')
+                self.assertEqual(statuses[3], 'غير مقيد')
+                self.assertEqual(statuses[4], 'غير مقيد')
+                form = conn.execute(text(
+                    'SELECT student_fields, required_student_fields FROM student_registration_forms')).one()
+                self.assertEqual(json.loads(form[0]), ['phone'])
+                self.assertEqual(json.loads(form[1]), [])
+                migration.upgrade()
+                migration.downgrade()
+                columns = {row[1] for row in conn.execute(text('PRAGMA table_info(students)'))}
+                self.assertIn('student_id', columns)
+            finally:
+                migration.op = original
+        engine.dispose()
 
     def test_student_fields_migration_preserves_existing_forms_and_requests(self):
         migration = importlib.import_module('migrations.versions.20261105_36_registration_student_fields')

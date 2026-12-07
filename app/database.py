@@ -95,8 +95,6 @@ async def migrate():
             await conn.execute(text("ALTER TABLE students ADD COLUMN profile_pic TEXT"))
         if "is_enrolled" not in student_columns:
             await conn.execute(text("ALTER TABLE students ADD COLUMN is_enrolled BOOLEAN NOT NULL DEFAULT 1"))
-        if "student_id" not in student_columns:
-            await conn.execute(text("ALTER TABLE students ADD COLUMN student_id VARCHAR(50)"))
         if "registration_date" not in student_columns:
             await conn.execute(text("ALTER TABLE students ADD COLUMN registration_date DATE"))
         if "tahfiz_id" not in student_columns:
@@ -411,7 +409,6 @@ async def migrate():
                     id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
                     name VARCHAR(100) NOT NULL,
                     phone VARCHAR(20),
-                    student_id VARCHAR(50),
                     birthday DATE,
                     profile_pic TEXT,
                     status VARCHAR(20) NOT NULL DEFAULT 'مقيد',
@@ -422,8 +419,8 @@ async def migrate():
                 )
             """))
             await conn.execute(text("""
-                INSERT INTO students_new (id, name, phone, student_id, birthday, profile_pic, status, registration_date, sheikh_id, tahfiz_id, sort_order)
-                SELECT id, name, phone, student_id, birthday, profile_pic, status, registration_date, sheikh_id, tahfiz_id, sort_order FROM students
+                INSERT INTO students_new (id, name, phone, birthday, profile_pic, status, registration_date, sheikh_id, tahfiz_id, sort_order)
+                SELECT id, name, phone, birthday, profile_pic, status, registration_date, sheikh_id, tahfiz_id, sort_order FROM students
             """))
             await conn.execute(text("DROP TABLE students"))
             await conn.execute(text("ALTER TABLE students_new RENAME TO students"))
