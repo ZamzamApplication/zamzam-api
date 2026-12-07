@@ -240,9 +240,13 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
 
         expected = (
             "الترتيب الأسبوعي حتى اليوم:\n"
+            "\n"
             "1- أحمد محمد علي (3 نقاط)\n"
             "2- خالد سعيد (3 نقاط)\n"
-            "3- علي حسن (1 نقطة)"
+            "\n"
+            "3- علي حسن (1 نقطة)\n"
+            "\n"
+            "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -"
         )
         response = await comp.competition_poster_message(
             competition_id, self.db, self.admin, on=day, kind="weekly",
@@ -251,16 +255,22 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         empty = await comp.competition_poster_message(
             competition_id, self.db, self.admin, on=day - timedelta(days=7), kind="weekly",
         )
-        self.assertEqual(empty.body.decode(), "الترتيب الأسبوعي حتى اليوم:\nلا توجد نقاط مسجلة لهذا الأسبوع حتى هذا اليوم.")
+        self.assertEqual(empty.body.decode(), "الترتيب الأسبوعي حتى اليوم:\n\n"
+                         "لا توجد نقاط مسجلة لهذا الأسبوع حتى هذا اليوم.\n\n"
+                         "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -")
 
         competition = self.session.get(Competition, competition_id)
         competition.whatsapp_group_id = "group-1"
         with mock.patch.object(cw, "render_roster_poster", return_value=b"jpeg"), \
-             mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as send:
+             mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as send, \
+             mock.patch.object(cw, "send_whatsend_group_message", new_callable=mock.AsyncMock) as text:
             await cw.send_competition_poster(self.db, competition, self.admin.tahfiz, day,
                                              idempotency_key="daily", view="daily")
         send.assert_awaited_once_with(self.admin.tahfiz, "group-1", b"jpeg",
-                                     f"competition-{competition_id}-daily-{day}.jpg", expected, "daily")
+                                     f"competition-{competition_id}-daily-{day}.jpg",
+                                      "الترتيب الأسبوعي حتى اليوم:", "daily")
+        text.assert_awaited_once_with(self.admin.tahfiz, "group-1", expected,
+                                       idempotency_key="daily-text")
 
     async def test_weekly_whatsapp_sends_one_image_without_attendance_text(self):
         competition_id, _ = await self.active_with_roster()
@@ -268,11 +278,33 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         competition.whatsapp_group_id = "group-1"
         with mock.patch.object(cw, "generate_competition_poster", new=mock.AsyncMock(return_value=b"jpeg")), \
              mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as image, \
-             mock.patch.object(management, "send_whatsend_group_message", new_callable=mock.AsyncMock) as text:
+             mock.patch.object(cw, "send_whatsend_group_message", new_callable=mock.AsyncMock) as text:
             await cw.send_competition_poster(self.db, competition, self.admin.tahfiz, TODAY, idempotency_key="daily")
         image.assert_awaited_once()
         self.assertEqual(image.await_args.args[-2:], ("", "daily"))
         text.assert_not_awaited()
+
+    def test_weekly_message_groups_same_points_and_signs_itself(self):
+        message = cw.weekly_message([
+            {"name": "محمود", "points": 4},
+            {"name": "اسماعيل", "points": 4},
+            {"name": "حسن", "points": 3},
+            {"name": "عيسى", "points": 3},
+        ], "full")
+        self.assertEqual(message, "الترتيب الأسبوعي حتى اليوم:\n"
+                                  "\n"
+                                  "1- محمود (4 نقاط)\n"
+                                  "2- اسماعيل (4 نقاط)\n"
+                                  "\n"
+                                  "3- حسن (3 نقاط)\n"
+                                  "4- عيسى (3 نقاط)\n"
+                                  "\n"
+                                  "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -")
+
+    def test_weekly_message_has_a_short_header_for_the_image_caption(self):
+        message = cw.weekly_message([{"name": "أحمد", "points": 1}], "full")
+        self.assertEqual(message.split("\n", 1)[0], "الترتيب الأسبوعي حتى اليوم:")
+        self.assertLess(len("الترتيب الأسبوعي حتى اليوم:".encode()), 1024)
 
     async def test_daily_poster_uses_the_selected_recording_day(self):
         competition_id, ids = await self.active_with_roster()

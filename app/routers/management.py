@@ -24,7 +24,7 @@ from app.config import settings
 from app.attendance_streaks import attendance_status_streak
 from app.database import get_db
 
-from app.integrations import encrypt_secret, tenant_whatsend_config, validate_whatsend_url
+from app.integrations import encrypt_secret, send_whatsend_group_message, tenant_whatsend_config, validate_whatsend_url
 from app.time import utcnow
 from app.media import signed_media_url
 from app.models import (
@@ -572,26 +572,6 @@ async def validate_whatsend_setting_url(enabled: bool, url: str) -> None:
     """Validate network destinations only while the integration is active."""
     if enabled and url:
         await validate_whatsend_url(url)
-
-
-async def send_whatsend_group_message(tahfiz: Tahfiz, group_id: str, message: str, *,
-                                      idempotency_key: str | None = None) -> None:
-    if not tahfiz.whatsend_enabled:
-        raise ValueError("تكامل واتساب غير مفعّل")
-    api_url, _, api_key = tenant_whatsend_config(tahfiz)
-    if not api_key:
-        raise RuntimeError("مفتاح WhatSend API غير مضبوط")
-    await validate_whatsend_url(api_url)
-    headers = {"Authorization": f"Bearer {api_key}"}
-    if idempotency_key:
-        headers["Idempotency-Key"] = idempotency_key
-    async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.post(
-            api_url,
-            headers=headers,
-            json={"group_id": group_id, "message": message},
-        )
-        resp.raise_for_status()
 
 
 async def fetch_whatsend_groups(tahfiz: Tahfiz) -> list[dict]:

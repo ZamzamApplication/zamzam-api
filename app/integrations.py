@@ -117,3 +117,23 @@ async def send_whatsend_group_image(tahfiz: Tahfiz, group_id: str, image: bytes,
         resp = await client.post(media_url, headers=headers, data={"group_id": group_id, "caption": caption},
                                  files={"file": (filename, image, "image/jpeg")})
         resp.raise_for_status()
+
+
+async def send_whatsend_group_message(tahfiz: Tahfiz, group_id: str, message: str, *,
+                                      idempotency_key: str | None = None) -> None:
+    if not tahfiz.whatsend_enabled:
+        raise ValueError("تكامل واتساب غير مفعّل")
+    api_url, _, api_key = tenant_whatsend_config(tahfiz)
+    if not api_key:
+        raise RuntimeError("مفتاح WhatSend API غير مضبوط")
+    await validate_whatsend_url(api_url)
+    headers = {"Authorization": f"Bearer {api_key}"}
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post(
+            api_url,
+            headers=headers,
+            json={"group_id": group_id, "message": message},
+        )
+        resp.raise_for_status()
