@@ -16,7 +16,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.competition_whatsapp import (clamp_competition_day, competition_attendance_message, competition_local_now,
+from app.competition_whatsapp import (PosterView, clamp_competition_day, competition_attendance_message, competition_local_now,
                                       generate_competition_poster, send_competition_poster)
 from app.config import settings
 from app.database import get_db
@@ -387,6 +387,7 @@ async def competition_detail(competition_id: int, db: AsyncSession = Depends(get
     return {
         "competition": competition_json(competition, is_admin(context)),
         "local_date": competition_local_now(competition).date(),
+        "week_start_day": context.tahfiz.week_start_day,
         "participants": [{"id": p.id, "student_id": p.student_id, "name": p.name, "can_record": p.id in markable}
                          for p in participants],
         "entries": [{"participant_id": e.participant_id, "date": e.entry_date, "points": e.points} for e in entries],
@@ -445,28 +446,29 @@ async def set_public_link(competition_id: int, body: PublicLinkInput, db: AsyncS
     return competition_json(competition, True)
 
 
-def competition_poster_day(competition: Competition, on: date | None) -> date:
-    latest = clamp_competition_day(competition, competition_local_now(competition).date())
+def competition_poster_day(competition: Competition, on: date | None, *, allow_tomorrow: bool = False) -> date:
+    today = competition_local_now(competition).date()
     if on is None:
-        return latest
+        return clamp_competition_day(competition, today)
+    latest = min(competition.end_date, today + timedelta(days=int(allow_tomorrow)))
     if not competition.start_date <= on <= latest:
-        raise HTTPException(422, "اختر تاريخاً ضمن أيام المسابقة حتى اليوم")
+        raise HTTPException(422, "اختر تاريخاً ضمن أيام التسجيل في المسابقة")
     return on
 
 
 @router.get("/{competition_id}/poster")
 async def competition_poster(competition_id: int, db: AsyncSession = Depends(get_db),
                              context: TenantContext = Depends(require_permission("competitions.view")),
-                             on: date | None = None):
+                             on: date | None = None, view: PosterView = "weekly"):
     competition = await get_competition(db, context, competition_id)
     if competition.status == "draft" and not is_admin(context):
         raise HTTPException(404, "المسابقة غير موجودة")
-    day = competition_poster_day(competition, on)
-    image, _ = await generate_competition_poster(db, competition, day, context.tahfiz.week_start_day,
-                                                 photo_scope=student_scope_clause(context))
+    day = competition_poster_day(competition, on, allow_tomorrow=True)
+    image = await generate_competition_poster(db, competition, day, context.tahfiz.week_start_day,
+                                              view=view, photo_scope=student_scope_clause(context))
     return Response(image, media_type="image/jpeg", headers={
         "Cache-Control": "no-store",
-        "Content-Disposition": f'attachment; filename="competition-{competition.id}-{day}.jpg"',
+        "Content-Disposition": f'attachment; filename="competition-{competition.id}-{view}-{day}.jpg"',
     })
 
 
@@ -521,16 +523,16 @@ async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSessio
 @router.post("/{competition_id}/whatsapp/send")
 async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_db),
                             context: TenantContext = Depends(require_permission("competitions.manage")),
-                            on: date | None = None):
+                            on: date | None = None, view: PosterView = "weekly"):
     from app.routers.management import whatsend_error
 
     competition = await get_competition(db, context, competition_id)
     if not competition.whatsapp_group_id:
         raise HTTPException(409, "اختر مجموعة واتساب أولاً")
-    day = competition_poster_day(competition, on)
+    day = competition_poster_day(competition, on, allow_tomorrow=True)
     tahfiz = await db.get(Tahfiz, context.tahfiz_id)
     try:
-        await send_competition_poster(db, competition, tahfiz, day)
+        await send_competition_poster(db, competition, tahfiz, day, view=view)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except Exception as exc:

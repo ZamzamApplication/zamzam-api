@@ -217,7 +217,7 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
             await cw.send_competition_poster(self.db, competition, self.admin.tahfiz, day)
             self.assertEqual(render.call_args, manual_args)
             self.assertEqual(send.call_args.args[2], response.body)
-            self.assertEqual(send.call_args.args[4], caption.body.decode())
+            self.assertEqual(send.call_args.args[4], "")
             await comp.competition_poster(competition_id, self.db, self.sheikh, on=day)
             photos = {row["student_id"]: row["photo"] for row in render.call_args.kwargs["standings"]}
             self.assertEqual(photos[1], "1/portrait.jpg")
@@ -228,19 +228,41 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_http(404, comp.competition_poster(draft_id, self.db, self.sheikh))
         await self.assert_http(422, comp.competition_poster(competition_id, self.db, self.admin, on=START - timedelta(days=1)))
 
-    async def test_whatsapp_sends_overflow_attendance_as_numbered_continuation(self):
+    async def test_weekly_whatsapp_sends_one_image_without_attendance_text(self):
         competition_id, _ = await self.active_with_roster()
         competition = self.session.get(Competition, competition_id)
         competition.whatsapp_group_id = "group-1"
-        message = cw.attendance_message(TODAY, ["محمد أحمد"] * 70)
-        with mock.patch.object(cw, "generate_competition_poster", new=mock.AsyncMock(return_value=(b"jpeg", message))), \
+        with mock.patch.object(cw, "generate_competition_poster", new=mock.AsyncMock(return_value=b"jpeg")), \
              mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as image, \
              mock.patch.object(management, "send_whatsend_group_message", new_callable=mock.AsyncMock) as text:
             await cw.send_competition_poster(self.db, competition, self.admin.tahfiz, TODAY, idempotency_key="daily")
-        self.assertEqual(image.await_args.args[-1], "daily")
-        self.assertGreater(text.await_count, 0)
-        self.assertEqual("\n".join([image.await_args.args[4], *(call.args[2] for call in text.await_args_list)]), message)
-        self.assertEqual(text.await_args_list[0].kwargs["idempotency_key"], "daily-attendance-1")
+        image.assert_awaited_once()
+        self.assertEqual(image.await_args.args[-2:], ("", "daily"))
+        text.assert_not_awaited()
+
+    async def test_daily_poster_uses_the_selected_recording_day(self):
+        competition_id, ids = await self.active_with_roster()
+        day = TODAY - timedelta(days=1)
+        await self.mark(competition_id, [ids[1]], TODAY)
+        await self.mark(competition_id, [ids[1], ids[4]], day)
+        self.session.get(Student, 1).profile_pic = "1/portrait.jpg"
+        self.session.get(Student, 4).profile_pic = "1/other-sheikh-portrait.jpg"
+        self.admin.tahfiz.restrict_sheikh_student_access = True
+        self.session.commit()
+        with mock.patch.object(cw, "render_roster_poster", return_value=b"jpeg") as render:
+            response = await comp.competition_poster(competition_id, self.db, self.sheikh, on=day, view="daily")
+            self.assertEqual(response.body, b"jpeg")
+            self.assertEqual(render.call_args.kwargs["day"], day)
+            self.assertEqual([(row["student_id"], row["photo"]) for row in render.call_args.kwargs["rows"]],
+                             [(1, "1/portrait.jpg"), (4, None)])
+            await comp.competition_poster(competition_id, self.db, self.admin, on=START, view="daily")
+            self.assertEqual(render.call_args.kwargs["rows"], [])
+            tomorrow = TODAY + timedelta(days=1)
+            await self.mark(competition_id, [ids[2]], tomorrow)
+            await comp.competition_poster(competition_id, self.db, self.admin, on=tomorrow, view="daily")
+            self.assertEqual([row["student_id"] for row in render.call_args.kwargs["rows"]], [2])
+            await self.assert_http(422, comp.competition_poster(competition_id, self.db, self.admin,
+                                                              on=tomorrow + timedelta(days=1), view="daily"))
 
     async def test_weekly_standings_and_public_overall_use_the_same_existing_entries(self):
         competition_id, ids = await self.active_with_roster(start_date=date(2026, 11, 10), completion_threshold=2)
@@ -509,7 +531,7 @@ class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
         tahfiz, group_id, image, filename, caption, key = self.sent.await_args.args
         self.assertEqual((tahfiz.id, group_id), (1, "group-1"))
         self.assertTrue(image.startswith(b"\xff\xd8"))  # JPEG
-        self.assertEqual(caption, "رجال الفجر - 20 نوفمبر:\n1- أحمد محمد علي")
+        self.assertEqual(caption, "")
         self.assertEqual(key, f"zamzam-competition-{competition_id}-{TODAY}")
         self.assertEqual(self.session.get(Competition, competition_id).whatsapp_last_sent_on, TODAY)
         self.now = self.now + timedelta(days=1)
@@ -545,7 +567,7 @@ class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
         await self.mark(competition_id, [ids[2]], day)
         self.assertEqual(await comp.send_whatsapp_now(competition_id, self.db, self.admin, on=day), {"ok": True})
         self.sent.assert_awaited_once()
-        self.assertEqual(self.sent.await_args.args[4], "رجال الفجر - 19 نوفمبر:\n1- علي حسن")
+        self.assertEqual(self.sent.await_args.args[4], "")
         self.sent.side_effect = RuntimeError("boom")
         await self.assert_http(502, comp.send_whatsapp_now(competition_id, self.db, self.admin))
         await self.assert_http(404, comp.send_whatsapp_now(competition_id, self.db, self.other))
@@ -590,13 +612,10 @@ class WhatSendImageSendTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WhatsAppCaptionAndRowsTests(unittest.TestCase):
-    def test_caption_does_not_lose_attendees_when_it_exceeds_whatsapp_limit(self):
+    def test_legacy_attendance_text_normalizes_whitespace_and_preserves_all_names(self):
         message = cw.attendance_message(date(2026, 12, 3), ["محمد  أحمد", "عيسى\nأحمد"] * 100)
         self.assertTrue(message.startswith("رجال الفجر - 3 ديسمبر:\n1- محمد أحمد\n2- عيسى أحمد"))
-        chunks = cw.split_attendance_message(message)
-        self.assertGreater(len(chunks), 1)
-        self.assertTrue(all(len(chunk.encode()) <= cw.CAPTION_MAX_BYTES for chunk in chunks))
-        self.assertEqual("\n".join(chunks), message)
+        self.assertTrue(message.endswith("\n200- عيسى أحمد"))
 
     def test_poster_loads_a_student_profile_from_only_the_appropriate_uploads(self):
         with TemporaryDirectory() as folder, mock.patch.object(poster.settings, "UPLOAD_DIR", folder):
@@ -609,6 +628,41 @@ class WhatsAppCaptionAndRowsTests(unittest.TestCase):
             self.assertIsNone(poster.profile_image("1/portrait.png", 2, (20, 20)))
             self.assertIsNone(poster.profile_image("../portrait.png", 1, (20, 20)))
             self.assertIsNone(poster.profile_image("https://example.com/photo.jpg", 1, (20, 20)))
+
+    def test_daily_portrait_preserves_proportions_and_centers_the_whole_image(self):
+        with TemporaryDirectory() as folder, mock.patch.object(poster.settings, "UPLOAD_DIR", folder), \
+                mock.patch.object(poster, "label"):
+            path = Path(folder) / "portrait.png"
+            card_background = (255, 241, 214)
+            cases = [
+                ((30, 240), (63, 13, 76, 126), (62, 70), (77, 70)),
+                ((240, 30), (13, 63, 126, 76), (70, 62), (70, 77)),
+                ((8, 8), (13, 13, 126, 126), None, None),
+                ((1, 1000), (69, 13, 69, 126), (68, 70), (70, 70)),
+            ]
+            for (width, height), (left, top, right, bottom), padding_before, padding_after in cases:
+                with self.subTest(width=width, height=height):
+                    photo = Image.new("RGB", (width, height), "red")
+                    photo.save(path)
+                    card = Image.new("RGB", (140, 140), "black")
+                    poster.draw_roster_card(card, {"photo": path.name}, (10, 10), 120, "full", 1)
+                    for point in ((left, top), (right, top), (left, bottom), (right, bottom)):
+                        self.assertEqual(card.getpixel(point), (255, 0, 0), point)
+                    if padding_before is not None:
+                        self.assertEqual(card.getpixel(padding_before), card_background)
+                        self.assertEqual(card.getpixel(padding_after), card_background)
+                    self.assertEqual(card.getpixel((10, 10)), (232, 189, 104))
+
+    def test_daily_poster_labels_only_the_total_attendance_in_the_header(self):
+        for count in (0, 12):
+            with self.subTest(count=count), mock.patch.object(poster.features, "check", return_value=True), \
+                    mock.patch.object(poster, "label") as label, mock.patch.object(poster, "draw_roster_card") as card:
+                rows = [{"name": f"طالب {index}"} for index in range(count)]
+                poster.render_roster_poster(day=TODAY, rows=rows, names="full", tahfiz_id=1)
+                header_text = [call.args[3] for call in label.call_args_list if call.args[2] < 530]
+                self.assertCountEqual(header_text, [f"{poster.ar_date(TODAY)} ٢٠٢٦", "عدد رجال الفجر",
+                                                    poster.ar_num(count)])
+                self.assertEqual([call.args[1] for call in card.call_args_list], rows)
 
     def test_poster_keeps_large_ties_inside_their_podium_rank(self):
         for counts in ((6, 2, 2), (7,), (10, 10, 10), (0, 60, 0)):

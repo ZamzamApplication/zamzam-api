@@ -1,4 +1,4 @@
-"""Render the weekly Fajr podium used by manual exports and WhatsApp."""
+"""Render the daily Fajr attendance and weekly podium posters."""
 
 import io
 from datetime import date
@@ -12,6 +12,7 @@ from app.config import settings
 ASSET_DIR = Path(__file__).parent / "assets"
 FONT_PATH = ASSET_DIR / "fonts" / "Cairo.ttf"
 TEMPLATE_PATH = ASSET_DIR / "fajr-podium.png"
+DAILY_HEADER_PATH = ASSET_DIR / "fajr-daily-header.jpg"
 WIDTH, TEMPLATE_HEIGHT = 1200, 1310
 HEADER_HEIGHT = 128
 TEMPLATE_HEADER_END = 552
@@ -87,7 +88,8 @@ def label(draw, x: int, y: int, value: str, size: int, color: str = INK, *,
     draw.text((x, y), value, font=face, anchor="mm", direction="rtl", language="ar", fill=color)
 
 
-def profile_image(reference: str | None, tahfiz_id: int, size: tuple[int, int]) -> Image.Image | None:
+def profile_image(reference: str | None, tahfiz_id: int, size: tuple[int, int], *,
+                  contain: bool = False) -> Image.Image | None:
     """Read a local upload with the same tenant boundary as the signed media route."""
     if not reference:
         return None
@@ -102,7 +104,12 @@ def profile_image(reference: str | None, tahfiz_id: int, size: tuple[int, int]) 
         if not parts or (len(parts) > 1 and parts[0] != str(tahfiz_id)):
             return None
         with Image.open(target) as image:
-            return ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), size, Image.Resampling.LANCZOS)
+            photo = ImageOps.exif_transpose(image).convert("RGB")
+            if contain:
+                scale = min(size[0] / photo.width, size[1] / photo.height)
+                fitted_size = (max(1, round(photo.width * scale)), max(1, round(photo.height * scale)))
+                return photo.resize(fitted_size, Image.Resampling.LANCZOS)
+            return ImageOps.fit(photo, size, Image.Resampling.LANCZOS)
     except (OSError, ValueError, RuntimeError, Image.DecompressionBombError):
         return None
 
@@ -235,3 +242,72 @@ def render_standings_poster(*, day: date, standings: list[dict], names: str, tah
     out = io.BytesIO()
     image.save(out, "JPEG", quality=84 if extension else 91, optimize=True)
     return out.getvalue()
+
+
+def render_roster_poster(*, day: date, rows: list[dict], names: str, tahfiz_id: int) -> bytes:
+    """Render daily attendance cards."""
+    if not features.check("raqm"):
+        raise RuntimeError("Pillow raqm layout is unavailable; Arabic text cannot be shaped")
+
+    columns = 3 if len(rows) <= 24 else 5 if len(rows) <= 100 else 8
+    margin, gap, grid_top = 48, 16, 560
+    size = (WIDTH - 2 * margin - (columns - 1) * gap) // columns
+    lines = (len(rows) + columns - 1) // columns
+    height = grid_top + max(150, lines * (size + gap) - gap) + margin
+    image = Image.new("RGB", (WIDTH, height), "#032d3b")
+    draw = ImageDraw.Draw(image)
+    for x in range(-height, WIDTH + height, 72):
+        draw.line((x, 0, x + height, height), fill="#194553")
+        draw.line((x, 0, x - height, height), fill="#194553")
+
+    with Image.open(DAILY_HEADER_PATH) as header:
+        image.paste(header, ((WIDTH - header.width) // 2, 22))
+    draw.rounded_rectangle((12, 12, WIDTH - 13, height - 13), radius=29, outline="#d7af61", width=2)
+    draw.rounded_rectangle((300, 258, 900, 306), radius=24, fill="#062e3d", outline="#527a81", width=2)
+    draw.line((626, 268, 626, 296), fill="#527a81", width=2)
+    label(draw, 764, 282, f"{ar_date(day)} {str(day.year).translate(AR_DIGITS)}", 25, "#bff4df", max_width=230)
+    label(draw, 505, 282, "عدد رجال الفجر", 28, "#fff6df", max_width=206)
+    label(draw, 356, 282, ar_num(len(rows)), 34, "#ffdc87", max_width=84)
+
+    for index, row in enumerate(rows):
+        line, column = divmod(index, columns)
+        count = min(columns, len(rows) - line * columns)
+        line_width = count * size + (count - 1) * gap
+        x = (WIDTH + line_width) // 2 - size - column * (size + gap)
+        y = grid_top + line * (size + gap)
+        draw_roster_card(image, row, (x, y), size, names, tahfiz_id)
+
+    if not rows:
+        label(draw, WIDTH // 2, grid_top + 70, "لا توجد تسجيلات للفجر في هذا اليوم", 35, "#fff6df",
+              max_width=WIDTH - 2 * margin)
+
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=90, optimize=True)
+    return out.getvalue()
+
+
+def draw_roster_card(image: Image.Image, row: dict, origin: tuple[int, int], size: int,
+                     names: str, tahfiz_id: int) -> None:
+    x, y = origin
+    draw = ImageDraw.Draw(image)
+    radius = min(28, size // 8)
+    bounds = (x, y, x + size - 1, y + size - 1)
+    border = 3
+    inner = size - 2 * border
+    card_color = "#fff1d6"
+    photo = profile_image(row.get("photo"), tahfiz_id, (inner, inner), contain=True)
+    if photo is not None:
+        draw.rectangle(bounds, fill=card_color, outline="#e8bd68", width=border)
+        image.paste(photo, (x + (size - photo.width) // 2, y + (size - photo.height) // 2))
+    else:
+        draw.rounded_rectangle(bounds, radius=radius, fill=card_color, outline="#e8bd68", width=border)
+        name = poster_name(row["name"], names)
+        font_size = min(48, size // 6)
+        words = name.split()
+        lines = [name]
+        if len(words) > 1 and draw.textlength(name, font=font(font_size, 800), direction="rtl", language="ar") > size - 20:
+            split = min(range(1, len(words)), key=lambda i: abs(len(" ".join(words[:i])) - len(" ".join(words[i:]))))
+            lines = [" ".join(words[:split]), " ".join(words[split:])]
+        for i, line in enumerate(lines):
+            center_y = y + size // 2 + round((i - (len(lines) - 1) / 2) * (font_size + 5))
+            label(draw, x + size // 2, center_y, line, font_size, "#093848", max_width=size - 18, min_size=12)
