@@ -12,7 +12,7 @@ from unittest import mock
 
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from PIL import Image
 from pydantic import ValidationError
 from sqlalchemy import create_engine, event, inspect, select, text
@@ -383,6 +383,23 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException):
                 await require_permission(permission)(TenantContext(user=self.admin.user, tahfiz=self.admin.tahfiz, role=UserRole.auditor))
 
+    async def test_weekly_standings_photos_are_signed_and_respect_student_scope(self):
+        competition_id, ids = await self.active_with_roster()
+        for student_id in (1, 3):
+            self.session.get(Student, student_id).profile_pic = f"1/student-{student_id}.jpg"
+        self.session.commit()
+        await self.mark(competition_id, [ids[1], ids[3]], TODAY)
+
+        admin_board = await comp.competition_standings(competition_id, self.db, self.admin)
+        admin_rows = {row["student_id"]: row for row in admin_board["standings"]}
+        self.assertIsNotNone(admin_rows[3]["photo"])
+        sheikh_board = await comp.competition_standings(competition_id, self.db, self.sheikh)
+        sheikh_rows = {row["student_id"]: row for row in sheikh_board["standings"]}
+        path, token = sheikh_rows[1]["photo"].split("?token=")
+        self.assertEqual(path, "/uploads/1/student-1.jpg")
+        self.assertEqual(validate_media_token(token, "1/student-1.jpg"), 1)
+        self.assertIsNone(sheikh_rows[3]["photo"])
+
     async def test_public_leaderboard_privacy_limits_and_link_lifecycle(self):
         competition_id, ids = await self.active_with_roster(public_limit=1)
         await self.assert_http(404, comp.public_leaderboard("missing", self.db))
@@ -637,6 +654,60 @@ class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
         self.sent.side_effect = RuntimeError("boom")
         await self.assert_http(502, comp.send_whatsapp_now(competition_id, self.db, self.admin))
         await self.assert_http(404, comp.send_whatsapp_now(competition_id, self.db, self.other))
+
+    async def test_send_now_upload_sends_only_the_exported_image(self):
+        competition_id, _ = await self.active_with_roster()
+        await self.configure(competition_id)
+        png = BytesIO()
+        Image.new("RGB", (20, 12), "teal").save(png, "PNG")
+        png.seek(0)
+        with mock.patch.object(comp, "send_whatsend_group_image", new_callable=mock.AsyncMock) as send:
+            self.assertEqual(await comp.send_whatsapp_now(
+                competition_id, self.db, self.admin, on=TODAY, view="daily",
+                image=UploadFile(png, filename="preview.png"),
+            ), {"ok": True})
+            send.assert_awaited_once()
+            tahfiz, group_id, image, filename = send.await_args.args
+            self.assertEqual((tahfiz.id, group_id, filename), (1, "group-1", f"competition-{competition_id}-{TODAY}.jpg"))
+            self.assertEqual(send.await_args.kwargs["caption"], "")
+            with Image.open(BytesIO(image)) as sent_image:
+                self.assertEqual((sent_image.format, sent_image.size), ("JPEG", (20, 12)))
+            self.sent.assert_not_awaited()
+            await self.assert_http(422, comp.send_whatsapp_now(
+                competition_id, self.db, self.admin, on=TODAY,
+                image=UploadFile(BytesIO(b"not an image")),
+            ))
+            with mock.patch.object(comp, "MAX_EXPORT_BYTES", 3):
+                await self.assert_http(413, comp.send_whatsapp_now(
+                    competition_id, self.db, self.admin, on=TODAY,
+                    image=UploadFile(BytesIO(b"long")),
+                ))
+            send.assert_awaited_once()
+
+    async def test_leaderboard_export_attaches_the_enabled_public_link(self):
+        competition_id, _ = await self.active_with_roster()
+        await self.configure(competition_id)
+        competition = await comp.set_public_link(competition_id, comp.PublicLinkInput(
+            enabled=True, expected_version=await self.version(competition_id),
+        ), self.db, self.admin)
+        caption = (
+            "يمكنك متابعة النتائج مباشرة من خلال الرابط التالي:\n"
+            f"{competition['public_url']}\n\n"
+            "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -"
+        )
+        self.assertEqual(competition["public_share_caption"], caption)
+        png = BytesIO()
+        Image.new("RGB", (20, 12)).save(png, "PNG")
+        with mock.patch.object(comp, "send_whatsend_group_image", new_callable=mock.AsyncMock) as send:
+            await comp.send_whatsapp_now(competition_id, self.db, self.admin, on=TODAY, with_public_link=True,
+                                         image=UploadFile(BytesIO(png.getvalue())))
+            self.assertEqual(send.await_args.kwargs["caption"], caption)
+            await comp.set_public_link(competition_id, comp.PublicLinkInput(
+                enabled=False, expected_version=await self.version(competition_id),
+            ), self.db, self.admin)
+            await comp.send_whatsapp_now(competition_id, self.db, self.admin, on=TODAY, with_public_link=True,
+                                         image=UploadFile(BytesIO(png.getvalue())))
+            self.assertEqual(send.await_args.kwargs["caption"], "")
 
 
 class WhatSendMediaUrlTests(unittest.TestCase):

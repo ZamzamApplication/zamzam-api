@@ -4,22 +4,26 @@ Admins configure competitions and rosters. Sheikhs and admins record daily entri
 sheikhs limited to their own students whenever the Tahfiz restricts sheikh access. The
 public endpoint exposes only display names and computed totals, never student records.
 """
+import asyncio
 import json
 import secrets
 from datetime import date, timedelta
-from typing import Literal
+from io import BytesIO
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.competition_whatsapp import (PosterView, clamp_competition_day, competition_attendance_message, competition_local_now,
+from app.competition_whatsapp import (MESSAGE_SIGNATURE, PosterView, clamp_competition_day, competition_attendance_message, competition_local_now,
                                       competition_weekly_message, generate_competition_poster, send_competition_poster)
 from app.config import settings
 from app.database import get_db
+from app.integrations import send_whatsend_group_image
 from app.media import signed_media_url
 from app.models import (AuditLog, Competition, CompetitionEntry, CompetitionParticipant,
                         Sheikh, Student, StudentCategoryMembership, Tahfiz, TahfizStatus)
@@ -30,6 +34,8 @@ router = APIRouter(prefix="/competitions", tags=["competitions"])
 
 MAX_PARTICIPANTS = 1000
 MAX_DURATION_DAYS = 366
+MAX_EXPORT_BYTES = 8 * 1024 * 1024
+MAX_EXPORT_PIXELS = 24_000_000
 TROPHIES = {1: "gold", 2: "silver", 3: "bronze"}
 STATUS_TRANSITIONS = {
     "draft": {"active"},
@@ -138,12 +144,20 @@ def public_url(competition: Competition) -> str | None:
     return f"{settings.PUBLIC_WEB_URL.rstrip('/')}/leaderboard/{competition.public_token}"
 
 
+def public_share_caption(competition: Competition) -> str | None:
+    link = public_url(competition)
+    if not link or not competition.public_enabled or competition.status not in ("active", "ended"):
+        return None
+    return f"يمكنك متابعة النتائج مباشرة من خلال الرابط التالي:\n{link}\n\n{MESSAGE_SIGNATURE}"
+
+
 def competition_json(competition: Competition, include_link: bool) -> dict:
     data = {key: getattr(competition, key) for key in (
         "id", "title", "description", "start_date", "end_date", "status", "points_per_check",
         "completion_threshold", "public_enabled", "name_display", "show_photos", "public_limit", "version", "updated_at")}
     if include_link:
         data["public_url"] = public_url(competition)
+        data["public_share_caption"] = public_share_caption(competition)
         data.update({
             "whatsapp_group_id": competition.whatsapp_group_id,
             "whatsapp_send_time": competition.whatsapp_send_time,
@@ -497,7 +511,15 @@ async def competition_standings(competition_id: int, db: AsyncSession = Depends(
     period = competition_week(competition, week, context.tahfiz.week_start_day)
     dates = (period["start"], min(period["end"], period["latest_day"]))
     participants, entries = await load_roster(db, context.tahfiz_id, competition.id, dates=dates)
-    return {"standings": compute_standings(competition, participants, entries, weekly=True), "week": period}
+    standings = compute_standings(competition, participants, entries, weekly=True)
+    student_ids = {row["student_id"] for row in standings if row["points"] > 0 and row["student_id"] is not None}
+    if student_ids:
+        photos = dict((await db.execute(select(Student.id, Student.profile_pic).where(
+            Student.id.in_(student_ids), student_scope_clause(context)
+        ))).all())
+        for row in standings:
+            row["photo"] = signed_media_url(photos.get(row["student_id"]), context.tahfiz_id)
+    return {"standings": standings, "week": period}
 
 
 @router.put("/{competition_id}/whatsapp")
@@ -523,10 +545,23 @@ async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSessio
     return competition_json(competition, True)
 
 
+def whatsapp_export_jpeg(content: bytes) -> bytes:
+    try:
+        with Image.open(BytesIO(content), formats=("JPEG", "PNG")) as image:
+            if image.width * image.height > MAX_EXPORT_PIXELS:
+                raise HTTPException(413, "أبعاد الصورة أكبر من الحد المسموح")
+            output = BytesIO()
+            image.convert("RGB").save(output, "JPEG", quality=90)
+            return output.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, "ملف الصورة غير صالح") from exc
+
+
 @router.post("/{competition_id}/whatsapp/send")
 async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_db),
                             context: TenantContext = Depends(require_permission("competitions.manage")),
-                            on: date | None = None, view: PosterView = "weekly"):
+                            on: date | None = None, view: PosterView = "weekly",
+                            image: Annotated[UploadFile | None, File()] = None, with_public_link: bool = False):
     from app.routers.management import whatsend_error
 
     competition = await get_competition(db, context, competition_id)
@@ -534,8 +569,19 @@ async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_
         raise HTTPException(409, "اختر مجموعة واتساب أولاً")
     day = competition_poster_day(competition, on, allow_tomorrow=True)
     tahfiz = await db.get(Tahfiz, context.tahfiz_id)
+    export_jpeg = None
+    if image is not None:
+        content = await image.read(MAX_EXPORT_BYTES + 1)
+        if len(content) > MAX_EXPORT_BYTES:
+            raise HTTPException(413, "حجم الصورة يتجاوز ٨ ميغابايت")
+        export_jpeg = await asyncio.to_thread(whatsapp_export_jpeg, content)
     try:
-        await send_competition_poster(db, competition, tahfiz, day, view=view)
+        if export_jpeg is not None:
+            caption = public_share_caption(competition) if with_public_link else None
+            await send_whatsend_group_image(tahfiz, competition.whatsapp_group_id, export_jpeg,
+                                            f"competition-{competition.id}-{day}.jpg", caption=caption or "")
+        else:
+            await send_competition_poster(db, competition, tahfiz, day, view=view)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except Exception as exc:
