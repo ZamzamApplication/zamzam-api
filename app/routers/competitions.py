@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.competition_whatsapp import (PosterView, clamp_competition_day, competition_attendance_message, competition_local_now,
-                                      generate_competition_poster, send_competition_poster)
+                                      competition_weekly_message, generate_competition_poster, send_competition_poster)
 from app.config import settings
 from app.database import get_db
 from app.media import signed_media_url
@@ -475,12 +475,15 @@ async def competition_poster(competition_id: int, db: AsyncSession = Depends(get
 @router.get("/{competition_id}/poster/message")
 async def competition_poster_message(competition_id: int, db: AsyncSession = Depends(get_db),
                                      context: TenantContext = Depends(require_permission("competitions.view")),
-                                     on: date | None = None):
+                                     on: date | None = None, kind: Literal["attendance", "weekly"] = "attendance"):
     competition = await get_competition(db, context, competition_id)
     if competition.status == "draft" and not is_admin(context):
         raise HTTPException(404, "المسابقة غير موجودة")
-    day = competition_poster_day(competition, on)
-    message = await competition_attendance_message(db, competition, day)
+    day = competition_poster_day(competition, on, allow_tomorrow=kind == "weekly")
+    if kind == "weekly":
+        message = await competition_weekly_message(db, competition, day, context.tahfiz.week_start_day)
+    else:
+        message = await competition_attendance_message(db, competition, day)
     return Response(message, media_type="text/plain", headers={"Cache-Control": "no-store"})
 
 

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import or_, select, update
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.competition_poster import ar_date, render_roster_poster, render_standings_poster
+from app.competition_poster import ar_date, poster_name, render_roster_poster, render_standings_poster
 from app.database import async_session
 from app.integrations import send_whatsend_group_image
 from app.models import Competition, CompetitionEntry, CompetitionParticipant, Student, Tahfiz, TahfizStatus
@@ -42,6 +42,25 @@ async def competition_attendance_message(db, competition: Competition, day: date
         CompetitionEntry.entry_date == day,
     ).order_by(CompetitionParticipant.name, CompetitionParticipant.id))).scalars().all()
     return attendance_message(day, list(names))
+
+
+async def competition_weekly_message(db, competition: Competition, day: date, week_start_day: int) -> str:
+    from app.routers.competitions import compute_standings, load_roster, week_range
+
+    start, _ = week_range(competition, day, week_start_day)
+    participants, entries = await load_roster(db, competition.tahfiz_id, competition.id, dates=(start, day))
+    standings = compute_standings(competition, participants, entries, weekly=True)
+    scored = [row for row in standings if row["points"] > 0]
+    lines = ["الترتيب الأسبوعي حتى اليوم:"]
+    for index, row in enumerate(scored, 1):
+        points = row["points"]
+        unit = "نقاط" if 3 <= points % 100 <= 10 else "نقطة"
+        score = "نقطتان" if points == 2 else f"{points} {unit}"
+        name = poster_name(" ".join(row["name"].split()), competition.name_display)
+        lines.append(f"{index}- {name} ({score})")
+    if not scored:
+        lines.append("لا توجد نقاط مسجلة لهذا الأسبوع حتى هذا اليوم.")
+    return "\n".join(lines)
 
 
 def poster_rows(standings: list[dict]) -> list[dict]:
@@ -96,9 +115,10 @@ async def send_competition_poster(db, competition: Competition, tahfiz: Tahfiz, 
         raise ValueError("اختر مجموعة واتساب أولاً")
     day = clamp_competition_day(competition, day)
     image = await generate_competition_poster(db, competition, day, tahfiz.week_start_day, view=view)
+    caption = await competition_weekly_message(db, competition, day, tahfiz.week_start_day) if view == "daily" else ""
     key = idempotency_key or f"zamzam-competition-{competition.id}-{uuid4().hex}"
     await send_whatsend_group_image(tahfiz, competition.whatsapp_group_id, image,
-                                    f"competition-{competition.id}-{view}-{day}.jpg", "", key)
+                                    f"competition-{competition.id}-{view}-{day}.jpg", caption, key)
 
 
 def is_due(competition: Competition, now: datetime) -> bool:

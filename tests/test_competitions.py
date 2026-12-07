@@ -228,6 +228,40 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_http(404, comp.competition_poster(draft_id, self.db, self.sheikh))
         await self.assert_http(422, comp.competition_poster(competition_id, self.db, self.admin, on=START - timedelta(days=1)))
 
+    async def test_daily_export_and_whatsapp_caption_use_selected_week_through_export_day(self):
+        competition_id, ids = await self.active_with_roster(name_display="full")
+        self.admin.tahfiz.week_start_day = 2  # Tuesday
+        day = date(2026, 11, 19)
+        await self.mark(competition_id, [ids[3]], date(2026, 11, 16))  # previous week
+        for offset in range(3):
+            await self.mark(competition_id, [ids[1], ids[4]], day - timedelta(days=offset))
+        await self.mark(competition_id, [ids[2]], day - timedelta(days=1))
+        await self.mark(competition_id, [ids[2], ids[3]], day + timedelta(days=1))  # after export
+
+        expected = (
+            "الترتيب الأسبوعي حتى اليوم:\n"
+            "1- أحمد محمد علي (3 نقاط)\n"
+            "2- خالد سعيد (3 نقاط)\n"
+            "3- علي حسن (1 نقطة)"
+        )
+        response = await comp.competition_poster_message(
+            competition_id, self.db, self.admin, on=day, kind="weekly",
+        )
+        self.assertEqual(response.body.decode(), expected)
+        empty = await comp.competition_poster_message(
+            competition_id, self.db, self.admin, on=day - timedelta(days=7), kind="weekly",
+        )
+        self.assertEqual(empty.body.decode(), "الترتيب الأسبوعي حتى اليوم:\nلا توجد نقاط مسجلة لهذا الأسبوع حتى هذا اليوم.")
+
+        competition = self.session.get(Competition, competition_id)
+        competition.whatsapp_group_id = "group-1"
+        with mock.patch.object(cw, "render_roster_poster", return_value=b"jpeg"), \
+             mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as send:
+            await cw.send_competition_poster(self.db, competition, self.admin.tahfiz, day,
+                                             idempotency_key="daily", view="daily")
+        send.assert_awaited_once_with(self.admin.tahfiz, "group-1", b"jpeg",
+                                     f"competition-{competition_id}-daily-{day}.jpg", expected, "daily")
+
     async def test_weekly_whatsapp_sends_one_image_without_attendance_text(self):
         competition_id, _ = await self.active_with_roster()
         competition = self.session.get(Competition, competition_id)
