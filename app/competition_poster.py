@@ -357,7 +357,7 @@ def draw_roster_card(image: Image.Image, row: dict, origin: tuple[int, int], siz
 
 def weekly_results_title(*, week_end: date, latest_day: date) -> str:
     last_day = week_end if week_end < latest_day else latest_day
-    return f"الترتيب الاسبوعي حتى اليوم {last_day.day} {AR_MONTHS[last_day.month - 1]}"
+    return f"الترتيب الاسبوعي حتى يوم {AR_WEEKDAYS[last_day.weekday()]} {last_day.day} {AR_MONTHS[last_day.month - 1]}"
 
 
 def render_leaderboard_poster(*, title: str, week_end: date, latest_day: date, rows: list[dict],
