@@ -28,9 +28,6 @@ HADITH = "بشرِّ المشائينَ في الظلمِ إلى المساجد�
 AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 AR_MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
 AR_WEEKDAYS = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
-GOLD_STOPS = ((0.0, (255, 252, 232)), (0.45, (255, 216, 104)), (0.75, (240, 186, 55)), (1.0, (172, 112, 8)))
-GOLD_OUTLINE = "#2a1a05"
-GOLD_SHADOW = "#062a34"
 
 
 def template_y(y: int) -> int:
@@ -90,38 +87,6 @@ def label(draw, x: int, y: int, value: str, size: int, color: str = INK, *,
             value = value[:-1]
         value = value.rstrip() + "…"
     draw.text((x, y), value, font=face, anchor="mm", direction="rtl", language="ar", fill=color)
-
-
-def gold_color(position: float) -> tuple[int, int, int]:
-    for (start, low), (end, high) in zip(GOLD_STOPS, GOLD_STOPS[1:]):
-        if start <= position <= end:
-            blend = (position - start) / (end - start)
-            return tuple(round(a + (b - a) * blend) for a, b in zip(low, high))
-    return GOLD_STOPS[-1][1]
-
-
-def gold_word(image: Image.Image, x: int, y: int, value: str, size: int, *, weight: int = 900) -> None:
-    """Draw a word that follows the gold gradient lettering of the daily header."""
-    face = font(size, weight)
-    draw = ImageDraw.Draw(image)
-    left, top, right, bottom = draw.textbbox((x, y), value, font=face, anchor="mm", direction="rtl",
-                                             language="ar", stroke_width=5)
-    width, height = max(1, right - left), max(1, bottom - top)
-    mask = Image.new("L", (width, height), 0)
-    ImageDraw.Draw(mask).text((x - left, y - top), value, font=face, anchor="mm", direction="rtl",
-                              language="ar", fill=255, stroke_width=5, stroke_fill=255)
-    image.paste(Image.new("RGB", (width, height), GOLD_SHADOW), (left, top + 7), mask)
-    draw.text((x, y), value, font=face, anchor="mm", direction="rtl", language="ar",
-              fill=GOLD_OUTLINE, stroke_width=5, stroke_fill=GOLD_OUTLINE)
-
-    interior = Image.new("L", (width, height), 0)
-    ImageDraw.Draw(interior).text((x - left, y - top), value, font=face, anchor="mm", direction="rtl",
-                                  language="ar", fill=255)
-    gradient = Image.new("RGB", (width, height))
-    painter = ImageDraw.Draw(gradient)
-    for row in range(height):
-        painter.line((0, row, width, row), fill=gold_color(min(1.0, row / height)))
-    image.paste(gradient, (left, top), interior)
 
 
 def profile_image(reference: str | None, tahfiz_id: int, size: tuple[int, int], *,
@@ -309,7 +274,6 @@ def render_roster_poster(*, day: date, rows: list[dict], names: str, tahfiz_id: 
           25, "#bff4df", max_width=290)
     label(draw, 480, 282, "عدد رجال الفجر", 28, "#fff6df", max_width=210)
     label(draw, 340, 282, ar_num(len(rows)), 34, "#ffdc87", max_width=80)
-    gold_word(image, 200, 206, "اليوم", 64)
 
     for index, row in enumerate(rows):
         line, column = divmod(index, columns)
