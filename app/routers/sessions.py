@@ -10,7 +10,6 @@ from app.excused_periods import automatic_attendance, periods_on_date
 from app.time import utcnow
 from app.media import signed_media_url
 from app.models import (
-    ACTIVE_STUDENT_STATUSES,
     SESSION_ATTENDANCE_ROSTER_STATUSES,
     Attendance,
     AttendanceBatchOperation,
@@ -23,10 +22,9 @@ from app.models import (
     Sheikh,
     Student,
     StudentQuranPlan,
-    StudentStatus,
     absent_status_option,
 )
-from app.routers.auth import TenantContext, require_permission
+from app.routers.auth import TenantContext, attendance_student_scope_clause, require_permission
 from app.schemas import ArchiveSessionRequest, ConfirmSessionRequest, CreateSessionRequest, ReopenSessionRequest, SessionQuranProgressRequest, UpdateSessionMembershipRequest, UpdateSessionRequest
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -159,7 +157,7 @@ async def create_session_record(body: CreateSessionRequest, db: AsyncSession, co
         select(Student)
         .where(
             Student.tahfiz_id == context.tahfiz_id,
-            Student.status.in_(ACTIVE_STUDENT_STATUSES),
+            Student.status.in_(SESSION_ATTENDANCE_ROSTER_STATUSES),
             *([Student.id.in_(body.student_ids)] if multiple_enabled else []),
         )
     )
@@ -282,9 +280,6 @@ async def get_session_attendance(
 
     result = await db.execute(
         select(Sheikh)
-        .options(
-            selectinload(Sheikh.students)
-        )
         .where(
             Sheikh.tahfiz_id == session.tahfiz_id,
             *(
@@ -307,12 +302,14 @@ async def get_session_attendance(
     sheikh_groups = []
     session_weekday = session.date.weekday()
     weekday_local = (session_weekday + 1) % 7
-    student_ids = [
-        student.id
-        for sheikh in circle_sheikhs
-        for student in sheikh.students
-        if student.status in SESSION_ATTENDANCE_ROSTER_STATUSES
-    ]
+    students = (await db.execute(select(Student).where(
+        attendance_student_scope_clause(context),
+        Student.status.in_(SESSION_ATTENDANCE_ROSTER_STATUSES),
+    ).order_by(Student.name))).scalars().all()
+    students_by_sheikh: dict[int | None, list[Student]] = {}
+    for student in students:
+        students_by_sheikh.setdefault(student.sheikh_id, []).append(student)
+    student_ids = [student.id for student in students]
     attendance_rows = (await db.execute(
         select(Attendance).where(
             Attendance.session_id == session_id,
@@ -332,11 +329,12 @@ async def get_session_attendance(
         db, context.tahfiz_id, student_ids, session.date
     )
 
-    for sheikh in circle_sheikhs:
+    roster_groups = [(sheikh.id, sheikh.name) for sheikh in circle_sheikhs]
+    if None in students_by_sheikh:
+        roster_groups.append((None, "بدون شيخ"))
+    for sheikh_id, sheikh_name in roster_groups:
         students_list = []
-        for s in sheikh.students:
-            if s.status not in SESSION_ATTENDANCE_ROSTER_STATUSES:
-                continue
+        for s in students_by_sheikh.get(sheikh_id, []):
             excused_weekday = excused_by_student.get(s.id)
             excused_note = excused_weekday.note if excused_weekday else None
             att = attendance_by_student.get(s.id)
@@ -374,7 +372,7 @@ async def get_session_attendance(
             })
 
         sheikh_groups.append({
-            "sheikh": {"id": sheikh.id, "name": sheikh.name},
+            "sheikh": {"id": sheikh_id if sheikh_id is not None else 0, "name": sheikh_name},
             "students": students_list,
         })
 
@@ -596,13 +594,12 @@ async def confirm_session(
             detail={"code": "session_version_conflict", "current_version": current.version if current else None},
         )
 
-    # Get all enrolled students in this circle
+    # Get the eligible roster for sessions without explicit membership.
     result = await db.execute(
         select(Student)
-        .join(Sheikh)
         .where(
-            Sheikh.tahfiz_id == session.tahfiz_id,
-            Student.status.in_(ACTIVE_STUDENT_STATUSES),
+            Student.tahfiz_id == session.tahfiz_id,
+            Student.status.in_(SESSION_ATTENDANCE_ROSTER_STATUSES),
         )
     )
     all_students = result.scalars().all()

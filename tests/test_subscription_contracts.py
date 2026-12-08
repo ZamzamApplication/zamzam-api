@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.database import Base
 from app.models import (
     ACTIVE_STUDENT_STATUSES,
+    SESSION_ATTENDANCE_ROSTER_STATUSES,
     Student,
     StudentStatus,
     StudentSubscription,
@@ -254,9 +255,10 @@ class SubscriptionSourceContractTests(unittest.TestCase):
         self.assertIn("Student.status == StudentStatus.enrolled", source)
         self.assertIn('"student_not_enrolled"', source)
 
-    def test_inactive_students_are_archived_but_guests_remain_operational(self):
+    def test_session_roster_includes_unenrolled_students_beyond_the_active_reporting_roster(self):
         self.assertEqual(ACTIVE_STUDENT_STATUSES, (StudentStatus.enrolled, StudentStatus.guest))
-        self.assertIn("Student.status.in_(ACTIVE_STUDENT_STATUSES)", inspect.getsource(sessions))
+        self.assertEqual(SESSION_ATTENDANCE_ROSTER_STATUSES, (*ACTIVE_STUDENT_STATUSES, StudentStatus.not_enrolled))
+        self.assertIn("Student.status.in_(SESSION_ATTENDANCE_ROSTER_STATUSES)", inspect.getsource(sessions))
         self.assertIn("Student.status.in_(ACTIVE_STUDENT_STATUSES)", inspect.getsource(reports))
 
     def test_financial_views_keep_past_bills_and_paid_current_inactive_students(self):

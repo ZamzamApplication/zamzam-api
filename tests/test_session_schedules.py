@@ -116,7 +116,7 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             await create_schedule(self.body(membership_mode='students',member_ids=[2]),self.db,self.context)
         result = await create_schedule(self.body(membership_mode='categories',member_ids=[1]),self.db,self.context)
-        self.session.add(Student(id=3,name='New',tahfiz_id=1,status=StudentStatus.enrolled))
+        self.session.add(Student(id=3,name='New',tahfiz_id=1,status=StudentStatus.not_enrolled))
         self.session.add(StudentCategoryMembership(tahfiz_id=1,category_id=1,student_id=3)); self.session.commit()
         await generate_schedule(self.db,self.session.get(SessionSchedule,result['id']),date(2026,11,8)); self.session.flush()
         session = self.session.scalar(select(Session).where(Session.date == date(2026,11,8)))

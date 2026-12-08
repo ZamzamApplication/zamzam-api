@@ -21,9 +21,10 @@ an occurrence's session retains its receipt and sets the session ID to null,
 preventing recreation. Existing manual sessions in single-session mode are
 reported as conflicts without being overwritten.
 
-All-student rosters use active students at creation. Category schedules resolve
-current category memberships when each session is generated. Selected-student
-schedules include only selected, currently active students. Selected membership
+Session rosters can include enrolled students, guests, and unenrolled students.
+Category schedules resolve current category memberships when each session is
+generated. Selected-student schedules include only selected students with one
+of those statuses at generation time. Selected membership
 requires multiple-session mode. Disabling that setting suspends generation of
 selected-roster schedules rather than broadening attendance to everyone.
 

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete as sa_delete, select, update
 from app.database import async_session
-from app.models import (ACTIVE_STUDENT_STATUSES, Attendance, QuranProgressEntry, SessionSchedule,
+from app.models import (SESSION_ATTENDANCE_ROSTER_STATUSES, Attendance, QuranProgressEntry, SessionSchedule,
                         SessionOccurrence, Student, StudentCategoryMembership, Tahfiz, User, Session)
 from app.routers.auth import TenantContext
 from app.schemas import CreateSessionRequest
@@ -88,7 +88,7 @@ async def generate_schedule(db, row, today=None):
                 continue
         ids = None
         if tahfiz.multiple_sessions_per_day_enabled:
-            query = select(Student.id).where(Student.tahfiz_id == row.tahfiz_id, Student.status.in_(ACTIVE_STUDENT_STATUSES))
+            query = select(Student.id).where(Student.tahfiz_id == row.tahfiz_id, Student.status.in_(SESSION_ATTENDANCE_ROSTER_STATUSES))
             if row.membership_mode == 'students':
                 query = query.where(Student.id.in_(json.loads(row.member_ids)))
             elif row.membership_mode == 'categories':
@@ -97,7 +97,7 @@ async def generate_schedule(db, row, today=None):
                     StudentCategoryMembership.category_id.in_(json.loads(row.member_ids)))))
             ids = list((await db.execute(query)).scalars().all())
             if not ids:
-                continue  # Retry if active students become available later.
+                continue  # Retry if eligible students become available later.
         result = await create_session_record(CreateSessionRequest(session_date=day, name=row.name, student_ids=ids), db, context, commit=False)
         db.add(SessionOccurrence(schedule_id=row.id, tahfiz_id=row.tahfiz_id, date=day, session_id=result['id'], status='created'))
         await db.flush()
