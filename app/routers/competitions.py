@@ -12,7 +12,7 @@ from io import BytesIO
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, or_, select, update
@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.competition_whatsapp import (MESSAGE_SIGNATURE, PosterView, clamp_competition_day, competition_attendance_message, competition_local_now,
-                                      competition_weekly_message, generate_competition_poster, send_competition_leaderboard_poster,
+                                      competition_weekly_message, generate_competition_poster,
                                       send_competition_poster)
 from app.config import settings
 from app.database import get_db
@@ -566,11 +566,13 @@ def whatsapp_export_jpeg(content: bytes) -> bytes:
 async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_db),
                             context: TenantContext = Depends(require_permission("competitions.manage")),
                             on: date | None = None, view: PosterView = "weekly",
-                            image: Annotated[UploadFile | None, File()] = None, with_public_link: bool = False):
+                            image: Annotated[UploadFile | None, File()] = None, with_public_link: bool = False,
+                            group_id: Annotated[str | None, Query(min_length=1, max_length=255)] = None):
     from app.routers.management import whatsend_error
 
     competition = await get_competition(db, context, competition_id)
-    if not competition.whatsapp_group_id:
+    group_id = group_id or competition.whatsapp_group_id
+    if not group_id:
         raise HTTPException(409, "اختر مجموعة واتساب أولاً")
     day = competition_poster_day(competition, on, allow_tomorrow=True)
     tahfiz = await db.get(Tahfiz, context.tahfiz_id)
@@ -583,17 +585,16 @@ async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_
     try:
         if export_jpeg is not None:
             caption = public_share_caption(competition) if with_public_link else None
-            await send_whatsend_group_image(tahfiz, competition.whatsapp_group_id, export_jpeg,
+            await send_whatsend_group_image(tahfiz, group_id, export_jpeg,
                                             f"competition-{competition.id}-{day}.jpg", caption=caption or "")
-        elif view == "leaderboard":
-            await send_competition_leaderboard_poster(db, competition, tahfiz, day)
         else:
-            await send_competition_poster(db, competition, tahfiz, day, view=view)
+            await send_competition_poster(db, competition, tahfiz, day, view=view, group_id=group_id,
+                                          photo_scope=student_scope_clause(context))
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except Exception as exc:
         raise HTTPException(502, f"تعذر الإرسال إلى واتساب: {whatsend_error(exc)}")
-    audit(db, context, "whatsapp_sent", competition_id, group_id=competition.whatsapp_group_id, date=day)
+    audit(db, context, "whatsapp_sent", competition_id, group_id=group_id, date=day, poster_view=view)
     await db.commit()
     return {"ok": True}
 

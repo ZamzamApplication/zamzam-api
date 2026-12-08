@@ -228,7 +228,7 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_http(404, comp.competition_poster(draft_id, self.db, self.sheikh))
         await self.assert_http(422, comp.competition_poster(competition_id, self.db, self.admin, on=START - timedelta(days=1)))
 
-    async def test_daily_export_and_whatsapp_caption_use_selected_week_through_export_day(self):
+    async def test_weekly_text_export_uses_selected_week_through_export_day(self):
         competition_id, ids = await self.active_with_roster(name_display="full")
         self.admin.tahfiz.week_start_day = 2  # Tuesday
         day = date(2026, 11, 19)
@@ -259,30 +259,15 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
                          "لا توجد نقاط مسجلة لهذا الأسبوع حتى هذا اليوم.\n\n"
                          "-تم ارسال هذه الرسالة عبر منظومة زمزم الالية-")
 
-        competition = self.session.get(Competition, competition_id)
-        competition.whatsapp_group_id = "group-1"
-        with mock.patch.object(cw, "render_roster_poster", return_value=b"jpeg"), \
-             mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as send, \
-             mock.patch.object(cw, "send_whatsend_group_message", new_callable=mock.AsyncMock) as text:
-            await cw.send_competition_poster(self.db, competition, self.admin.tahfiz, day,
-                                             idempotency_key="daily", view="daily")
-        send.assert_awaited_once_with(self.admin.tahfiz, "group-1", b"jpeg",
-                                     f"competition-{competition_id}-daily-{day}.jpg",
-                                      "الترتيب الأسبوعي حتى اليوم:", "daily")
-        text.assert_awaited_once_with(self.admin.tahfiz, "group-1", expected,
-                                       idempotency_key="daily-text")
-
-    async def test_weekly_whatsapp_sends_one_image_without_attendance_text(self):
+    async def test_weekly_whatsapp_sends_one_image_without_caption(self):
         competition_id, _ = await self.active_with_roster()
         competition = self.session.get(Competition, competition_id)
         competition.whatsapp_group_id = "group-1"
         with mock.patch.object(cw, "generate_competition_poster", new=mock.AsyncMock(return_value=b"jpeg")), \
-             mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as image, \
-             mock.patch.object(cw, "send_whatsend_group_message", new_callable=mock.AsyncMock) as text:
+             mock.patch.object(cw, "send_whatsend_group_image", new_callable=mock.AsyncMock) as image:
             await cw.send_competition_poster(self.db, competition, self.admin.tahfiz, TODAY, idempotency_key="daily")
         image.assert_awaited_once()
         self.assertEqual(image.await_args.args[-2:], ("", "daily"))
-        text.assert_not_awaited()
 
     def test_weekly_message_groups_same_points_and_signs_itself(self):
         message = cw.weekly_message([
@@ -641,6 +626,49 @@ class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
         await self.configure(outside)
         await self.tick()
         self.sent.assert_not_called()  # before the competition starts
+
+    @mock.patch.object(cw, "render_roster_poster", return_value=b"daily")
+    @mock.patch.object(cw, "render_standings_poster", return_value=b"weekly")
+    @mock.patch.object(cw, "render_leaderboard_poster", return_value=b"leaderboard")
+    async def test_send_now_matches_each_tab_export_without_changing_the_schedule(self, leaderboard, weekly, daily):
+        competition_id, ids = await self.active_with_roster()
+        await self.mark(competition_id, [ids[1]], START)
+        await self.mark(competition_id, [ids[2]], TODAY)
+        await self.configure(competition_id)
+        for view in ("daily", "weekly", "leaderboard"):
+            with self.subTest(view=view):
+                export = await comp.competition_poster(competition_id, self.db, self.admin, on=START, view=view)
+                await comp.send_whatsapp_now(competition_id, self.db, self.admin, on=START, view=view,
+                                              group_id="manual-group")
+                _, group, image, filename, *_ = self.sent.await_args.args
+                self.assertEqual(group, "manual-group")
+                self.assertEqual(image, export.body)
+                self.assertEqual(image, view.encode())
+                self.assertEqual(filename, f"competition-{competition_id}-{view}-{START}.jpg")
+        for call in leaderboard.call_args_list:
+            self.assertEqual([row["participant_id"] for row in call.kwargs["rows"]], [ids[1]])
+        self.assertEqual(leaderboard.call_count, 2)
+        competition = self.session.get(Competition, competition_id)
+        self.assertEqual((competition.whatsapp_group_id, competition.whatsapp_poster_view), ("group-1", "weekly"))
+
+    @mock.patch.object(cw, "render_roster_poster", return_value=b"daily")
+    @mock.patch.object(cw, "render_standings_poster", return_value=b"weekly")
+    @mock.patch.object(cw, "render_leaderboard_poster", return_value=b"leaderboard")
+    async def test_scheduled_delivery_matches_the_saved_tab_export(self, _leaderboard, _weekly, _daily):
+        for view in ("daily", "weekly", "leaderboard"):
+            with self.subTest(view=view):
+                self.now = self.now.replace(hour=8)
+                competition_id, ids = await self.active_with_roster()
+                await self.mark(competition_id, [ids[1]], TODAY)
+                await comp.set_whatsapp(competition_id, comp.WhatsAppInput(group_id="group-1", send_time="09:00",
+                                                                           poster_view=view), self.db, self.admin)
+                export = await comp.competition_poster(competition_id, self.db, self.admin, on=TODAY, view=view)
+                self.now = self.now.replace(hour=9)
+                await self.tick()
+                _, _, image, filename, *_ = self.sent.await_args.args
+                self.assertEqual(image, export.body)
+                self.assertEqual(image, view.encode())
+                self.assertEqual(filename, f"competition-{competition_id}-{view}-{TODAY}.jpg")
 
     async def test_send_now_requires_a_group_and_reports_errors(self):
         competition_id, ids = await self.active_with_roster()

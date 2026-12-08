@@ -324,7 +324,7 @@ def weekly_results_title(*, week_end: date, latest_day: date) -> str:
 
 def render_leaderboard_poster(*, title: str, week_end: date, latest_day: date, rows: list[dict],
                               names: str, tahfiz_id: int) -> bytes:
-    """Full weekly standings list (live scoreboard export), as PNG."""
+    """Full weekly standings list (live scoreboard export), as JPEG."""
     if not features.check("raqm"):
         raise RuntimeError("Pillow raqm layout is unavailable; Arabic text cannot be shaped")
 
@@ -386,5 +386,5 @@ def render_leaderboard_poster(*, title: str, week_end: date, latest_day: date, r
         label(draw, left + 55, middle, score, 16, "#f8fafc", weight=700, max_width=82)
 
     out = io.BytesIO()
-    image.save(out, "PNG", optimize=True)
+    image.save(out, "JPEG", quality=90)
     return out.getvalue()
