@@ -828,15 +828,18 @@ class WhatsAppCaptionAndRowsTests(unittest.TestCase):
                         self.assertEqual(card.getpixel(padding_after), card_background)
                     self.assertEqual(card.getpixel((10, 10)), (232, 189, 104))
 
-    def test_daily_poster_labels_only_the_total_attendance_in_the_header(self):
-        for count in (0, 12):
-            with self.subTest(count=count), mock.patch.object(poster.features, "check", return_value=True), \
+    def test_daily_poster_header_uses_the_selected_day_and_attendance_count(self):
+        cases = (
+            (date(2026, 12, 8), 0, "الثلاثاء 8 ديسمبر: 0 رجل"),
+            (date(2026, 12, 10), 16, "الخميس 10 ديسمبر: 16 رجل"),
+        )
+        for day, count, subtitle in cases:
+            with self.subTest(day=day, count=count), mock.patch.object(poster.features, "check", return_value=True), \
                     mock.patch.object(poster, "label") as label, mock.patch.object(poster, "draw_roster_card") as card:
                 rows = [{"name": f"طالب {index}"} for index in range(count)]
-                poster.render_roster_poster(day=TODAY, rows=rows, names="full", tahfiz_id=1)
+                poster.render_roster_poster(day=day, rows=rows, names="full", tahfiz_id=1)
                 header_text = [call.args[3] for call in label.call_args_list if call.args[2] < 530]
-                self.assertCountEqual(header_text, [f"{poster.ar_date(TODAY)} ٢٠٢٦", "عدد رجال الفجر",
-                                                    poster.ar_num(count)])
+                self.assertEqual(header_text, ["رجال الفجر", subtitle])
                 self.assertEqual([call.args[1] for call in card.call_args_list], rows)
 
     def test_poster_keeps_large_ties_inside_their_podium_rank(self):
