@@ -246,7 +246,7 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
             "\n"
             "3- علي حسن (1 نقطة)\n"
             "\n"
-            "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -"
+            "-تم ارسال هذه الرسالة عبر منظومة زمزم الالية-"
         )
         response = await comp.competition_poster_message(
             competition_id, self.db, self.admin, on=day, kind="weekly",
@@ -257,7 +257,7 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(empty.body.decode(), "الترتيب الأسبوعي حتى اليوم:\n\n"
                          "لا توجد نقاط مسجلة لهذا الأسبوع حتى هذا اليوم.\n\n"
-                         "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -")
+                         "-تم ارسال هذه الرسالة عبر منظومة زمزم الالية-")
 
         competition = self.session.get(Competition, competition_id)
         competition.whatsapp_group_id = "group-1"
@@ -299,7 +299,7 @@ class CompetitionTests(unittest.IsolatedAsyncioTestCase):
                                   "3- حسن (3 نقاط)\n"
                                   "4- عيسى (3 نقاط)\n"
                                   "\n"
-                                  "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -")
+                                  "-تم ارسال هذه الرسالة عبر منظومة زمزم الالية-")
 
     def test_weekly_message_has_a_short_header_for_the_image_caption(self):
         message = cw.weekly_message([{"name": "أحمد", "points": 1}], "full")
@@ -693,7 +693,7 @@ class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
         caption = (
             "يمكنك متابعة النتائج مباشرة من خلال الرابط التالي:\n"
             f"{competition['public_url']}\n\n"
-            "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -"
+            "-تم ارسال هذه الرسالة عبر منظومة زمزم الالية-"
         )
         self.assertEqual(competition["public_share_caption"], caption)
         png = BytesIO()

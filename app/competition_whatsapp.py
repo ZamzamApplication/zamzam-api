@@ -23,8 +23,8 @@ from app.models import Competition, CompetitionEntry, CompetitionParticipant, St
 logger = logging.getLogger(__name__)
 
 POSTER_TOP = 3
-PosterView = Literal["daily", "weekly"]
-MESSAGE_SIGNATURE = "- تم ارسال هذه الرسالة عبر منظومة زمزم الالية -"
+PosterView = Literal["daily", "weekly", "leaderboard"]
+MESSAGE_SIGNATURE = "-تم ارسال هذه الرسالة عبر منظومة زمزم الالية-"
 
 
 def attendance_message(day: date, names: list[str]) -> str:
@@ -120,8 +120,47 @@ async def generate_competition_poster(db, competition: Competition, day: date, w
                                    tahfiz_id=competition.tahfiz_id)
 
 
+async def send_competition_leaderboard_poster(db, competition: Competition, tahfiz: Tahfiz, day: date,
+                                              idempotency_key: str | None = None) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from app.competition_poster import render_leaderboard_poster
+    from app.routers.competitions import competition_week, compute_standings, load_roster, public_share_caption
+
+    if not competition.whatsapp_group_id:
+        raise ValueError("اختر مجموعة واتساب أولاً")
+    period = competition_week(competition, "current", tahfiz.week_start_day)
+    dates = (period["start"], min(period["end"], period["latest_day"]))
+    participants, entries = await load_roster(db, competition.tahfiz_id, competition.id, dates=dates)
+    standings = [row for row in compute_standings(competition, participants, entries, weekly=True) if row["points"] > 0]
+    if competition.show_photos:
+        student_ids = {row["student_id"] for row in standings if row["student_id"] is not None}
+        if student_ids:
+            photos = dict((await db.execute(select(Student.id, Student.profile_pic).where(
+                Student.tahfiz_id == competition.tahfiz_id, Student.id.in_(student_ids),
+            ))).all())
+            for row in standings:
+                row["photo"] = photos.get(row["student_id"])
+    png = await asyncio.to_thread(render_leaderboard_poster, title=competition.title, week_end=period["end"],
+                                  latest_day=period["latest_day"], rows=standings, names=competition.name_display,
+                                  tahfiz_id=competition.tahfiz_id)
+    buffer = BytesIO()
+    with Image.open(BytesIO(png)) as image:
+        image.convert("RGB").save(buffer, "JPEG", quality=90)
+    image_bytes = buffer.getvalue()
+    key = idempotency_key or f"zamzam-competition-{competition.id}-leaderboard-{uuid4().hex}"
+    caption = public_share_caption(competition) or ""
+    await send_whatsend_group_image(tahfiz, competition.whatsapp_group_id, image_bytes,
+                                    f"competition-{competition.id}-leaderboard-{day}.jpg", caption, key)
+
+
 async def send_competition_poster(db, competition: Competition, tahfiz: Tahfiz, day: date,
                                   idempotency_key: str | None = None, *, view: PosterView = "weekly") -> None:
+    if view == "leaderboard":
+        await send_competition_leaderboard_poster(db, competition, tahfiz, day, idempotency_key=idempotency_key)
+        return
     if not competition.whatsapp_group_id:
         raise ValueError("اختر مجموعة واتساب أولاً")
     day = clamp_competition_day(competition, day)
@@ -171,7 +210,8 @@ async def whatsapp_tick() -> None:
                 tahfiz = await db.get(Tahfiz, competition.tahfiz_id)
                 error = None
                 try:
-                    await send_competition_poster(db, competition, tahfiz, today,
+                    view: PosterView = competition.whatsapp_poster_view or "weekly"
+                    await send_competition_poster(db, competition, tahfiz, today, view=view,
                                                   idempotency_key=f"zamzam-competition-{competition_id}-{today}")
                 except Exception as exc:
                     from app.routers.management import whatsend_error

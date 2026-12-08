@@ -315,3 +315,76 @@ def draw_roster_card(image: Image.Image, row: dict, origin: tuple[int, int], siz
         for i, line in enumerate(lines):
             center_y = y + size // 2 + round((i - (len(lines) - 1) / 2) * (font_size + 5))
             label(draw, x + size // 2, center_y, line, font_size, "#093848", max_width=size - 18, min_size=12)
+
+
+def weekly_results_title(*, week_end: date, latest_day: date) -> str:
+    last_day = week_end if week_end < latest_day else latest_day
+    return f"الترتيب الاسبوعي حتى اليوم {last_day.day} {AR_MONTHS[last_day.month - 1]}"
+
+
+def render_leaderboard_poster(*, title: str, week_end: date, latest_day: date, rows: list[dict],
+                              names: str, tahfiz_id: int) -> bytes:
+    """Full weekly standings list (live scoreboard export), as PNG."""
+    if not features.check("raqm"):
+        raise RuntimeError("Pillow raqm layout is unavailable; Arabic text cannot be shaped")
+
+    margin = 24
+    column_width = 400
+    row_height = 36
+    group_gap = 16
+    header_height = 114
+    max_rows_per_column = 250
+    columns = max(1, (len(rows) + max_rows_per_column - 1) // max_rows_per_column)
+    rows_per_column = (len(rows) + columns - 1) // columns if rows else 1
+    group_offset = 0
+    positions: list[tuple[dict, int, int]] = []
+    for index, row in enumerate(rows):
+        column = index // rows_per_column
+        row_index = index % rows_per_column
+        if row_index == 0:
+            group_offset = 0
+        elif row["points"] != rows[index - 1]["points"]:
+            group_offset += group_gap
+        top = header_height + row_index * row_height + group_offset
+        positions.append((row, column, top))
+    width = 2 * margin + column_width * columns
+    height = max(header_height, max((top for _, _, top in positions), default=0)) + row_height + margin
+
+    image = Image.new("RGB", (width, height), "#0f172a")
+    draw = ImageDraw.Draw(image)
+    label(draw, width // 2, 42, weekly_results_title(week_end=week_end, latest_day=latest_day), 26,
+          "#f8fafc", weight=900, max_width=width - 2 * margin)
+    label(draw, width // 2, 80, title, 18, "#67e8f9", weight=700, max_width=width - 2 * margin)
+    if not rows:
+        label(draw, width // 2, header_height + row_height // 2, "لم تُسجّل نقاط لهذا الأسبوع.", 18,
+              "#f8fafc", weight=700, max_width=width - 2 * margin)
+
+    avatar_radius = 14
+    for row, column, top in positions:
+        left = width - margin - (column + 1) * column_width
+        middle = top + row_height // 2
+        draw.rectangle((left + 4, top + 2, left + column_width - 4, top + row_height - 2), fill="#1e293b")
+        avatar_center = left + column_width - 24
+        photo = profile_image(row.get("photo"), tahfiz_id, (avatar_radius * 2, avatar_radius * 2))
+        avatar_bounds = (avatar_center - avatar_radius, middle - avatar_radius,
+                         avatar_center + avatar_radius, middle + avatar_radius)
+        if photo is not None:
+            mask = Image.new("L", (avatar_radius * 2, avatar_radius * 2), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, avatar_radius * 2 - 1, avatar_radius * 2 - 1), fill=255)
+            image.paste(photo, (avatar_bounds[0], avatar_bounds[1]), mask)
+        else:
+            draw.ellipse(avatar_bounds, fill="#334155")
+            initial = row["name"].strip()[:1] or "؟"
+            label(draw, avatar_center, middle, initial, 14, "#67e8f9", weight=700, max_width=avatar_radius * 2)
+        display = poster_name(row["name"], names)
+        name_x = left + column_width - 46
+        label(draw, name_x - (column_width - 155) // 2, middle, display, 16, "#f8fafc", weight=700,
+              max_width=column_width - 155)
+        points = row["points"]
+        unit = "نقاط" if 3 <= points % 100 <= 10 else "نقطة"
+        score = "نقطتان" if points == 2 else f"{ar_num(points)} {unit}"
+        label(draw, left + 55, middle, score, 16, "#f8fafc", weight=700, max_width=82)
+
+    out = io.BytesIO()
+    image.save(out, "PNG", optimize=True)
+    return out.getvalue()

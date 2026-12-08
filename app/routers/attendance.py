@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.attendance_streaks import attendance_status_streak, threshold_alert_after_change
 from app.database import get_db
 from app.time import utcnow
-from app.models import Attendance, AttendanceBatchOperation, AuditLog, Session, Sheikh, Student, attendance_status_options
+from app.models import Attendance, AttendanceBatchOperation, AuditLog, Session, Sheikh, Student, StudentStatus, attendance_status_options
 from app.routers.auth import TenantContext, attendance_student_scope_clause, require_permission
 from app.schemas import AttendanceBatchRequest, UpdateAttendanceRequest, UpsertAttendanceRequest
 
@@ -221,8 +221,18 @@ async def batch_attendance(
             Attendance.tahfiz_id == context.tahfiz_id,
             Attendance.student_id.in_(student_ids),
         ))).scalars().all())
-        if member_ids != student_ids:
-            raise HTTPException(status_code=404, detail="One or more students are not members of this session")
+        extra_ids = student_ids - member_ids
+        if extra_ids:
+            allowed_extra = set((await db.execute(
+                select(Student.id).where(
+                    Student.id.in_(extra_ids),
+                    Student.tahfiz_id == context.tahfiz_id,
+                    Student.status == StudentStatus.not_enrolled,
+                    attendance_student_scope_clause(context),
+                )
+            )).scalars().all())
+            if extra_ids != allowed_extra:
+                raise HTTPException(status_code=404, detail="One or more students are not members of this session")
 
     sheikh_ids = {item.sheikh_id for item in body.updates if item.sheikh_id is not None}
     if sheikh_ids:

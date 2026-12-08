@@ -41,6 +41,13 @@ class StudentStatus(str, enum.Enum):
 
 ACTIVE_STUDENT_STATUSES = (StudentStatus.enrolled, StudentStatus.guest)
 
+# Enrolled roster plus غير مقيد for session attendance (not reports/subscriptions).
+SESSION_ATTENDANCE_ROSTER_STATUSES = (
+    StudentStatus.enrolled,
+    StudentStatus.guest,
+    StudentStatus.not_enrolled,
+)
+
 
 class AttendanceStatus(str, enum.Enum):
     present = "حاضر"  # noqa: F821
@@ -1337,6 +1344,8 @@ class Competition(Base):
     whatsapp_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Caption template with {المسابقة} {التاريخ} {الرابط}; NULL uses the default caption.
     whatsapp_caption: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # daily | weekly | leaderboard — which export style the daily WhatsApp job sends.
+    whatsapp_poster_view: Mapped[str] = mapped_column(String(16), default="weekly", nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

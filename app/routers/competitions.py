@@ -20,7 +20,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.competition_whatsapp import (MESSAGE_SIGNATURE, PosterView, clamp_competition_day, competition_attendance_message, competition_local_now,
-                                      competition_weekly_message, generate_competition_poster, send_competition_poster)
+                                      competition_weekly_message, generate_competition_poster, send_competition_leaderboard_poster,
+                                      send_competition_poster)
 from app.config import settings
 from app.database import get_db
 from app.integrations import send_whatsend_group_image
@@ -112,6 +113,7 @@ class WhatsAppInput(StrictInput):
     send_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     timezone: str = Field(default="Africa/Cairo", max_length=64)
     caption: str | None = Field(default=None, max_length=1000)
+    poster_view: PosterView = "weekly"
 
     @model_validator(mode="after")
     def valid_timezone(self):
@@ -165,6 +167,7 @@ def competition_json(competition: Competition, include_link: bool) -> dict:
             "whatsapp_last_sent_on": competition.whatsapp_last_sent_on,
             "whatsapp_last_error": competition.whatsapp_last_error,
             "whatsapp_caption": competition.whatsapp_caption,
+            "whatsapp_poster_view": competition.whatsapp_poster_view,
         })
     return data
 
@@ -526,11 +529,13 @@ async def competition_standings(competition_id: int, db: AsyncSession = Depends(
 async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSession = Depends(get_db),
                        context: TenantContext = Depends(require_permission("competitions.manage"))):
     competition = await lock_competition(db, context, competition_id, allow_ended=True)
-    changed = (competition.whatsapp_group_id, competition.whatsapp_send_time) != (body.group_id, body.send_time)
+    changed = (competition.whatsapp_group_id, competition.whatsapp_send_time,
+               competition.whatsapp_poster_view) != (body.group_id, body.send_time, body.poster_view)
     competition.whatsapp_group_id = body.group_id
     competition.whatsapp_send_time = body.send_time
     competition.whatsapp_timezone = body.timezone
     competition.whatsapp_caption = body.caption
+    competition.whatsapp_poster_view = body.poster_view
     if changed:
         competition.whatsapp_last_error = None
         # A time already passed today starts tomorrow, so saving never triggers a surprise post.
@@ -540,7 +545,7 @@ async def set_whatsapp(competition_id: int, body: WhatsAppInput, db: AsyncSessio
         else:
             competition.whatsapp_last_sent_on = None
     audit(db, context, "whatsapp_changed", competition_id, group_id=body.group_id, send_time=body.send_time,
-          timezone=body.timezone, caption=body.caption)
+          timezone=body.timezone, caption=body.caption, poster_view=body.poster_view)
     await db.commit()
     return competition_json(competition, True)
 
@@ -580,6 +585,8 @@ async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_
             caption = public_share_caption(competition) if with_public_link else None
             await send_whatsend_group_image(tahfiz, competition.whatsapp_group_id, export_jpeg,
                                             f"competition-{competition.id}-{day}.jpg", caption=caption or "")
+        elif view == "leaderboard":
+            await send_competition_leaderboard_poster(db, competition, tahfiz, day)
         else:
             await send_competition_poster(db, competition, tahfiz, day, view=view)
     except ValueError as exc:

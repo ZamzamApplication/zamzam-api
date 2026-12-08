@@ -11,6 +11,7 @@ from app.time import utcnow
 from app.media import signed_media_url
 from app.models import (
     ACTIVE_STUDENT_STATUSES,
+    SESSION_ATTENDANCE_ROSTER_STATUSES,
     Attendance,
     AttendanceBatchOperation,
     AttendanceStatus,
@@ -310,7 +311,7 @@ async def get_session_attendance(
         student.id
         for sheikh in circle_sheikhs
         for student in sheikh.students
-        if student.status in ACTIVE_STUDENT_STATUSES
+        if student.status in SESSION_ATTENDANCE_ROSTER_STATUSES
     ]
     attendance_rows = (await db.execute(
         select(Attendance).where(
@@ -334,7 +335,7 @@ async def get_session_attendance(
     for sheikh in circle_sheikhs:
         students_list = []
         for s in sheikh.students:
-            if s.status not in ACTIVE_STUDENT_STATUSES:
+            if s.status not in SESSION_ATTENDANCE_ROSTER_STATUSES:
                 continue
             excused_weekday = excused_by_student.get(s.id)
             excused_note = excused_weekday.note if excused_weekday else None
@@ -366,6 +367,7 @@ async def get_session_attendance(
                 "attendance_id": att.id if att else None,
                 "revision": att.revision if att else None,
                 "status": status,
+                "student_status": s.status,
                 "notes": notes,
                 "sheikh_id": att_sheikh_id,
                 "quran_progress_enabled": s.quran_progress_enabled,
@@ -424,11 +426,9 @@ async def update_session_membership(
 
     requested_ids = set(body.student_ids)
     students = (await db.execute(
-        select(Student)
-        .join(Sheikh)
-        .where(
-            Sheikh.tahfiz_id == context.tahfiz_id,
-            Student.status.in_(ACTIVE_STUDENT_STATUSES),
+        select(Student).where(
+            Student.tahfiz_id == context.tahfiz_id,
+            Student.status.in_(SESSION_ATTENDANCE_ROSTER_STATUSES),
             Student.id.in_(requested_ids),
         )
     )).scalars().all()
