@@ -17,7 +17,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.competition_poster import ar_date, poster_name, render_leaderboard_poster, render_roster_poster, render_standings_poster
 from app.database import async_session
-from app.integrations import send_whatsend_group_image
+from app.integrations import send_whatsend_group_image, send_whatsend_group_message
 from app.models import Competition, CompetitionEntry, CompetitionParticipant, Student, Tahfiz, TahfizStatus
 
 logger = logging.getLogger(__name__)
@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 POSTER_TOP = 3
 PosterView = Literal["daily", "weekly", "leaderboard"]
 MESSAGE_SIGNATURE = "-تم ارسال هذه الرسالة عبر منظومة زمزم الالية-"
+
+
+class CompetitionLinkDeliveryError(RuntimeError):
+    """The image was accepted by WhatSend, but sending the follow-up message failed."""
 
 
 def attendance_message(day: date, names: list[str]) -> str:
@@ -146,6 +150,20 @@ async def generate_leaderboard_poster(db, competition: Competition, day: date, w
                                    tahfiz_id=competition.tahfiz_id)
 
 
+async def deliver_competition_image(tahfiz: Tahfiz, group_id: str, image: bytes, filename: str,
+                                    *, link_message: str | None = None, idempotency_key: str | None = None) -> None:
+    key = idempotency_key or f"zamzam-competition-{uuid4().hex}"
+    await send_whatsend_group_image(tahfiz, group_id, image, filename, "", key)
+    if link_message:
+        try:
+            await send_whatsend_group_message(tahfiz, group_id, link_message, idempotency_key=f"{key}-link")
+        except Exception as exc:
+            from app.routers.management import whatsend_error
+            raise CompetitionLinkDeliveryError(
+                f"تم إرسال الصورة، وتعذر إرسال رسالة الرابط: {whatsend_error(exc)}"
+            ) from exc
+
+
 async def send_competition_poster(db, competition: Competition, tahfiz: Tahfiz, day: date,
                                   idempotency_key: str | None = None, *, view: PosterView = "weekly",
                                   group_id: str | None = None, photo_scope: ColumnElement[bool] | None = None) -> None:
@@ -157,10 +175,9 @@ async def send_competition_poster(db, competition: Competition, tahfiz: Tahfiz, 
     day = clamp_competition_day(competition, day)
     image = await generate_competition_poster(db, competition, day, tahfiz.week_start_day,
                                               view=view, photo_scope=photo_scope)
-    caption = (public_share_caption(competition) or "") if view == "leaderboard" else ""
-    key = idempotency_key or f"zamzam-competition-{competition.id}-{uuid4().hex}"
-    await send_whatsend_group_image(tahfiz, group_id, image, f"competition-{competition.id}-{view}-{day}.jpg",
-                                    caption, key)
+    link_message = public_share_caption(competition) if view == "leaderboard" else None
+    await deliver_competition_image(tahfiz, group_id, image, f"competition-{competition.id}-{view}-{day}.jpg",
+                                    link_message=link_message, idempotency_key=idempotency_key)
 
 
 def is_due(competition: Competition, now: datetime) -> bool:

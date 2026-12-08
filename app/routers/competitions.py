@@ -19,12 +19,12 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.competition_whatsapp import (MESSAGE_SIGNATURE, PosterView, clamp_competition_day, competition_attendance_message, competition_local_now,
-                                      competition_weekly_message, generate_competition_poster,
+from app.competition_whatsapp import (MESSAGE_SIGNATURE, CompetitionLinkDeliveryError, PosterView, clamp_competition_day,
+                                      competition_attendance_message, competition_local_now, competition_weekly_message,
+                                      deliver_competition_image, generate_competition_poster,
                                       send_competition_poster)
 from app.config import settings
 from app.database import get_db
-from app.integrations import send_whatsend_group_image
 from app.media import signed_media_url
 from app.models import (AuditLog, Competition, CompetitionEntry, CompetitionParticipant,
                         Sheikh, Student, StudentCategoryMembership, Tahfiz, TahfizStatus)
@@ -584,12 +584,17 @@ async def send_whatsapp_now(competition_id: int, db: AsyncSession = Depends(get_
         export_jpeg = await asyncio.to_thread(whatsapp_export_jpeg, content)
     try:
         if export_jpeg is not None:
-            caption = public_share_caption(competition) if with_public_link else None
-            await send_whatsend_group_image(tahfiz, group_id, export_jpeg,
-                                            f"competition-{competition.id}-{day}.jpg", caption=caption or "")
+            link_message = public_share_caption(competition) if with_public_link else None
+            await deliver_competition_image(tahfiz, group_id, export_jpeg,
+                                            f"competition-{competition.id}-{day}.jpg", link_message=link_message)
         else:
             await send_competition_poster(db, competition, tahfiz, day, view=view, group_id=group_id,
                                           photo_scope=student_scope_clause(context))
+    except CompetitionLinkDeliveryError as exc:
+        audit(db, context, "whatsapp_sent", competition_id, group_id=group_id, date=day, poster_view=view,
+              link_sent=False)
+        await db.commit()
+        raise HTTPException(502, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except Exception as exc:
