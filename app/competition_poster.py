@@ -27,7 +27,6 @@ MIN_PORTRAIT_SIZE = 64
 HADITH = "بشرِّ المشائينَ في الظلمِ إلى المساجدِ، بالنورِ التامِّ يومَ القيامةِ"
 AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 AR_MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
-AR_WEEKDAYS = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
 
 
 def template_y(y: int) -> int:
@@ -268,11 +267,11 @@ def render_roster_poster(*, day: date, rows: list[dict], names: str, tahfiz_id: 
     with Image.open(DAILY_HEADER_PATH) as header:
         image.paste(header, ((WIDTH - header.width) // 2, 22))
     draw.rounded_rectangle((12, 12, WIDTH - 13, height - 13), radius=29, outline="#d7af61", width=2)
-    # Cover the title and date embedded in the header artwork.
-    draw.rounded_rectangle((225, 121, 975, 308), radius=30, fill="#073543")
-    label(draw, WIDTH // 2, 184, "رجال الفجر", 67, "#ffdc87", max_width=680)
-    subtitle = f"{AR_WEEKDAYS[day.weekday()]} {ar_date(day, western_digits=True)}: {len(rows)} رجل"
-    label(draw, WIDTH // 2, 267, subtitle, 36, "#fff6df", max_width=680)
+    draw.rounded_rectangle((300, 258, 900, 306), radius=24, fill="#062e3d", outline="#527a81", width=2)
+    draw.line((626, 268, 626, 296), fill="#527a81", width=2)
+    label(draw, 764, 282, f"{ar_date(day)} {str(day.year).translate(AR_DIGITS)}", 25, "#bff4df", max_width=230)
+    label(draw, 505, 282, "عدد رجال الفجر", 28, "#fff6df", max_width=206)
+    label(draw, 356, 282, ar_num(len(rows)), 34, "#ffdc87", max_width=84)
 
     for index, row in enumerate(rows):
         line, column = divmod(index, columns)
