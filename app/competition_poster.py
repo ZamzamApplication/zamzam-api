@@ -13,6 +13,7 @@ ASSET_DIR = Path(__file__).parent / "assets"
 FONT_PATH = ASSET_DIR / "fonts" / "Cairo.ttf"
 TEMPLATE_PATH = ASSET_DIR / "fajr-podium.png"
 DAILY_HEADER_PATH = ASSET_DIR / "fajr-daily-header.jpg"
+DAILY_HEADER_EXTENSION = 140
 WIDTH, TEMPLATE_HEIGHT = 1200, 1310
 HEADER_HEIGHT = 128
 TEMPLATE_HEADER_END = 552
@@ -249,13 +250,54 @@ def render_standings_poster(*, day: date, standings: list[dict], names: str, tah
     return out.getvalue()
 
 
+def draw_roster_headline(image: Image.Image, center_y: int, value: str) -> None:
+    face = font(84, 950)
+    draw = ImageDraw.Draw(image)
+    layout = dict(font=face, anchor="ls", direction="rtl", language="ar")
+    left, top, right, bottom = draw.textbbox((0, 0), value, **layout)
+    x = (WIDTH - left - right) // 2
+    y = center_y - (top + bottom) // 2
+    mask = Image.new("L", (right - left, bottom - top))
+    ImageDraw.Draw(mask).text((-left, -top), value, fill=255, **layout)
+    gold = ImageOps.colorize(Image.linear_gradient("L").resize(mask.size), "#fff1b7", "#f2b530")
+    bounds = (x + left, y + top + 3, x + right, y + bottom + 3)
+    image.paste("#986019", bounds, mask)
+    image.paste(gold, (x + left, y + top), mask)
+
+
+def draw_roster_header(image: Image.Image, day: date, count: int) -> None:
+    with Image.open(DAILY_HEADER_PATH) as header:
+        x, y = (WIDTH - header.width) // 2, 22
+        start, end = 264, 285
+        extension = DAILY_HEADER_EXTENSION
+        image.paste(header.crop((0, 0, header.width, start)), (x, y))
+        band = header.crop((0, start, header.width, end))
+        image.paste(band.resize((header.width, end - start + extension), Image.Resampling.BILINEAR),
+                    (x, y + start))
+        image.paste(header.crop((0, end, header.width, header.height)), (x, y + end + extension))
+
+    draw_roster_headline(image, 179, "رجال الفجر اليوم")
+    if count == 1:
+        attendance = "رجل واحد"
+    elif count == 2:
+        attendance = "رجلان"
+    else:
+        unit = "رجال" if 3 <= count % 100 <= 10 else "رجل"
+        attendance = f"{count} {unit}"
+    draw_roster_headline(image, 316, attendance)
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((420, 394, 780, 442), radius=24, fill="#062e3d", outline="#527a81", width=2)
+    label(draw, WIDTH // 2, 418, f"{AR_WEEKDAYS[day.weekday()]} {ar_date(day, western_digits=True)}",
+          31, "#bff4df", max_width=316)
+
+
 def render_roster_poster(*, day: date, rows: list[dict], names: str, tahfiz_id: int) -> bytes:
     """Render daily attendance cards."""
     if not features.check("raqm"):
         raise RuntimeError("Pillow raqm layout is unavailable; Arabic text cannot be shaped")
 
     columns = 3 if len(rows) <= 24 else 5 if len(rows) <= 100 else 8
-    margin, gap, grid_top = 48, 16, 560
+    margin, gap, grid_top = 48, 16, 560 + DAILY_HEADER_EXTENSION
     size = (WIDTH - 2 * margin - (columns - 1) * gap) // columns
     lines = (len(rows) + columns - 1) // columns
     height = grid_top + max(150, lines * (size + gap) - gap) + margin
@@ -265,15 +307,8 @@ def render_roster_poster(*, day: date, rows: list[dict], names: str, tahfiz_id: 
         draw.line((x, 0, x + height, height), fill="#194553")
         draw.line((x, 0, x - height, height), fill="#194553")
 
-    with Image.open(DAILY_HEADER_PATH) as header:
-        image.paste(header, ((WIDTH - header.width) // 2, 22))
+    draw_roster_header(image, day, len(rows))
     draw.rounded_rectangle((12, 12, WIDTH - 13, height - 13), radius=29, outline="#d7af61", width=2)
-    draw.rounded_rectangle((285, 258, 915, 306), radius=24, fill="#062e3d", outline="#527a81", width=2)
-    draw.line((605, 268, 605, 296), fill="#527a81", width=2)
-    label(draw, 760, 282, f"{AR_WEEKDAYS[day.weekday()]} {ar_date(day)} {str(day.year).translate(AR_DIGITS)}",
-          25, "#bff4df", max_width=290)
-    label(draw, 480, 282, "عدد رجال الفجر", 28, "#fff6df", max_width=210)
-    label(draw, 340, 282, ar_num(len(rows)), 34, "#ffdc87", max_width=80)
 
     for index, row in enumerate(rows):
         line, column = divmod(index, columns)

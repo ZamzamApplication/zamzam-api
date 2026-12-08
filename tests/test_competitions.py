@@ -860,16 +860,25 @@ class WhatsAppCaptionAndRowsTests(unittest.TestCase):
                         self.assertEqual(card.getpixel(padding_after), card_background)
                     self.assertEqual(card.getpixel((10, 10)), (232, 189, 104))
 
-    def test_daily_poster_header_adds_the_weekday(self):
-        for count in (0, 12):
+    def test_daily_poster_header_shows_title_count_and_weekday_in_order(self):
+        day = date(2026, 12, 8)
+        for count, expected in (
+            (0, "0 رجل"), (1, "رجل واحد"), (2, "رجلان"),
+            (3, "3 رجال"), (5, "5 رجال"), (10, "10 رجال"),
+            (11, "11 رجل"), (16, "16 رجل"), (103, "103 رجال"),
+        ):
             with self.subTest(count=count), mock.patch.object(poster.features, "check", return_value=True), \
+                    mock.patch.object(poster, "draw_roster_headline") as headline, \
                     mock.patch.object(poster, "label") as label, mock.patch.object(poster, "draw_roster_card") as card:
                 rows = [{"name": f"طالب {index}"} for index in range(count)]
-                poster.render_roster_poster(day=TODAY, rows=rows, names="full", tahfiz_id=1)
-                header_text = [call.args[3] for call in label.call_args_list if call.args[2] < 530]
-                self.assertCountEqual(header_text, [
-                    f"{poster.AR_WEEKDAYS[TODAY.weekday()]} {poster.ar_date(TODAY)} ٢٠٢٦",
-                    "عدد رجال الفجر", poster.ar_num(count)])
+                poster.render_roster_poster(day=day, rows=rows, names="full", tahfiz_id=1)
+                title, attendance = [call.args for call in headline.call_args_list]
+                date_label = label.call_args_list[0].args
+                self.assertEqual(title[2], "رجال الفجر اليوم")
+                self.assertEqual(attendance[2], expected)
+                self.assertEqual(date_label[3], "الثلاثاء 8 ديسمبر")
+                self.assertLess(title[1], attendance[1])
+                self.assertLess(attendance[1], date_label[2])
                 self.assertEqual([call.args[1] for call in card.call_args_list], rows)
 
     def test_poster_keeps_large_ties_inside_their_podium_rank(self):
