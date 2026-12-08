@@ -150,7 +150,7 @@ def public_share_caption(competition: Competition) -> str | None:
     link = public_url(competition)
     if not link or not competition.public_enabled or competition.status not in ("active", "ended"):
         return None
-    return f"يمكنك متابعة النتائج مباشرة من خلال الرابط التالي:\n{link}\n\n{MESSAGE_SIGNATURE}"
+    return f"يمكنك متابعة نتائج الاسبوع الحالي مباشرة من خلال الرابط التالي:\n{link}\n\n{MESSAGE_SIGNATURE}"
 
 
 def competition_json(competition: Competition, include_link: bool) -> dict:

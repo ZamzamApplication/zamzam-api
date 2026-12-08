@@ -719,7 +719,7 @@ class CompetitionWhatsAppTests(unittest.IsolatedAsyncioTestCase):
             enabled=True, expected_version=await self.version(competition_id),
         ), self.db, self.admin)
         caption = (
-            "يمكنك متابعة النتائج مباشرة من خلال الرابط التالي:\n"
+            "يمكنك متابعة نتائج الاسبوع الحالي مباشرة من خلال الرابط التالي:\n"
             f"{competition['public_url']}\n\n"
             "-تم ارسال هذه الرسالة عبر منظومة زمزم الالية-"
         )
