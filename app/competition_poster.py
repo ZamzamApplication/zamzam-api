@@ -5,7 +5,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps, features
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
 from app.config import settings
 
@@ -13,7 +13,7 @@ ASSET_DIR = Path(__file__).parent / "assets"
 FONT_PATH = ASSET_DIR / "fonts" / "Cairo.ttf"
 TEMPLATE_PATH = ASSET_DIR / "fajr-podium.png"
 DAILY_HEADER_PATH = ASSET_DIR / "fajr-daily-header.jpg"
-DAILY_HEADER_EXTENSION = 140
+DAILY_HEADER_EXTENSION = 80
 WIDTH, TEMPLATE_HEIGHT = 1200, 1310
 HEADER_HEIGHT = 128
 TEMPLATE_HEADER_END = 552
@@ -25,7 +25,7 @@ RANK_COLORS = {1: "#ffe2a1", 2: "#e1ebf0", 3: "#ffd7b3"}
 INK = "#101f35"
 PORTRAIT_GAP = 8
 MIN_PORTRAIT_SIZE = 64
-HADITH = "بشرِّ المشائينَ في الظلمِ إلى المساجدِ، بالنورِ التامِّ يومَ القيامةِ"
+HADITH = "بشرِّ المشائينَ في الظلمِ إلى المساجدِ، بالنورِ التامِّ يومَ القيامةِ"
 AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 AR_MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
 AR_WEEKDAYS = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
@@ -250,8 +250,8 @@ def render_standings_poster(*, day: date, standings: list[dict], names: str, tah
     return out.getvalue()
 
 
-def draw_roster_headline(image: Image.Image, center_y: int, value: str) -> None:
-    face = font(84, 950)
+def draw_roster_headline(image: Image.Image, center_y: int, value: str, size: int = 84) -> None:
+    face = font(size, 950)
     draw = ImageDraw.Draw(image)
     layout = dict(font=face, anchor="ls", direction="rtl", language="ar")
     left, top, right, bottom = draw.textbbox((0, 0), value, **layout)
@@ -265,6 +265,14 @@ def draw_roster_headline(image: Image.Image, center_y: int, value: str) -> None:
     image.paste(gold, (x + left, y + top), mask)
 
 
+# Rows of fajr-daily-header.jpg: the separator ends at 302; the baked two-line hadith and its
+# "حديث شريف" pill sit between 302 and 474. From 368 down are the mosques and the frame's
+# rounded bottom, which are kept while the baked text between the mosques is painted over.
+HEADER_SEPARATOR_END, HEADER_FOOTER_START = 302, 368
+HEADER_TEXT_LEFT, HEADER_TEXT_RIGHT, HEADER_TEXT_END = 155, 919, 474
+DAILY_HEADER_HEIGHT = 285 + DAILY_HEADER_EXTENSION + HEADER_SEPARATOR_END - 285 + 508 - HEADER_FOOTER_START
+
+
 def draw_roster_header(image: Image.Image, day: date, count: int) -> None:
     with Image.open(DAILY_HEADER_PATH) as header:
         x, y = (WIDTH - header.width) // 2, 22
@@ -274,7 +282,22 @@ def draw_roster_header(image: Image.Image, day: date, count: int) -> None:
         band = header.crop((0, start, header.width, end))
         image.paste(band.resize((header.width, end - start + extension), Image.Resampling.BILINEAR),
                     (x, y + start))
-        image.paste(header.crop((0, end, header.width, header.height)), (x, y + end + extension))
+        y += end + extension
+        image.paste(header.crop((0, end, header.width, HEADER_SEPARATOR_END)), (x, y))
+        y += HEADER_SEPARATOR_END - end
+        footer_top = y
+        image.paste(header.crop((0, HEADER_FOOTER_START, header.width, header.height)), (x, y))
+        # Paint over the baked text: blend each column from the clean row above the text to the
+        # clean row below it, feathered at the sides so no seam shows next to the mosques.
+        size = (HEADER_TEXT_RIGHT - HEADER_TEXT_LEFT, HEADER_TEXT_END - HEADER_FOOTER_START)
+        above = header.crop((HEADER_TEXT_LEFT, 305, HEADER_TEXT_RIGHT, 306)).resize(size)
+        below = header.crop((HEADER_TEXT_LEFT, HEADER_TEXT_END, HEADER_TEXT_RIGHT, HEADER_TEXT_END + 1)).resize(size)
+        patch = Image.composite(below, above, Image.linear_gradient("L").resize(size))
+        feather = Image.new("L", size, 255)
+        for i in range(30):
+            ImageDraw.Draw(feather).line((i, 0, i, size[1]), fill=i * 255 // 30)
+            ImageDraw.Draw(feather).line((size[0] - 1 - i, 0, size[0] - 1 - i, size[1]), fill=i * 255 // 30)
+        image.paste(patch, (x + HEADER_TEXT_LEFT, y), feather)
 
     draw_roster_headline(image, 179, "رجال الفجر اليوم")
     if count == 1:
@@ -284,11 +307,15 @@ def draw_roster_header(image: Image.Image, day: date, count: int) -> None:
     else:
         unit = "رجال" if 3 <= count % 100 <= 10 else "رجل"
         attendance = f"{count} {unit}"
-    draw_roster_headline(image, 316, attendance)
+    draw_roster_headline(image, 270, attendance, 58)
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((420, 394, 780, 442), radius=24, fill="#062e3d", outline="#527a81", width=2)
-    label(draw, WIDTH // 2, 418, f"{AR_WEEKDAYS[day.weekday()]} {ar_date(day, western_digits=True)}",
+    draw.rounded_rectangle((420, 326, 780, 374), radius=24, fill="#062e3d", outline="#527a81", width=2)
+    label(draw, WIDTH // 2, 350, f"{AR_WEEKDAYS[day.weekday()]} {ar_date(day, western_digits=True)}",
           31, "#bff4df", max_width=316)
+
+    # The hadith on one line between the mosques, with its attribution under it.
+    label(draw, WIDTH // 2, footer_top + 40, HADITH, 27, "#fff6df", max_width=HEADER_TEXT_RIGHT - HEADER_TEXT_LEFT - 20)
+    label(draw, WIDTH // 2, footer_top + 78, "حديث شريف", 18, "#bbecdf", weight=700, max_width=200)
 
 
 def render_roster_poster(*, day: date, rows: list[dict], names: str, tahfiz_id: int) -> bytes:
@@ -297,7 +324,7 @@ def render_roster_poster(*, day: date, rows: list[dict], names: str, tahfiz_id: 
         raise RuntimeError("Pillow raqm layout is unavailable; Arabic text cannot be shaped")
 
     columns = 3 if len(rows) <= 24 else 5 if len(rows) <= 100 else 8
-    margin, gap, grid_top = 48, 16, 560 + DAILY_HEADER_EXTENSION
+    margin, gap, grid_top = 48, 16, 22 + DAILY_HEADER_HEIGHT + 28
     size = (WIDTH - 2 * margin - (columns - 1) * gap) // columns
     lines = (len(rows) + columns - 1) // columns
     height = grid_top + max(150, lines * (size + gap) - gap) + margin
@@ -359,6 +386,57 @@ def weekly_results_title(*, week_end: date, latest_day: date) -> str:
     return f"الترتيب الاسبوعي حتى يوم {AR_WEEKDAYS[last_day.weekday()]} {last_day.day} {AR_MONTHS[last_day.month - 1]}"
 
 
+def gold_title_size(draw: ImageDraw.ImageDraw, value: str, size: int, max_width: int, min_size: int) -> int:
+    while size > min_size:
+        stroke = max(1, round(size * 0.056))
+        if draw.textlength(value, font=font(size, 900), direction="rtl", language="ar") + 2 * stroke <= max_width:
+            break
+        size -= 2
+    return size
+
+
+def draw_gold_title(image: Image.Image, center_x: int, center_y: int, value: str, *,
+                    size: int = 62, max_width: int = 400, min_size: int = 28) -> None:
+    """Draw the competition title as on the public leaderboard: gold gradient with a dark outline."""
+    draw = ImageDraw.Draw(image)
+    size = gold_title_size(draw, value, size, max_width, min_size)
+    face = font(size, 900)
+    stroke = max(1, round(size * 0.056))
+    if draw.textlength(value, font=face, direction="rtl", language="ar") + 2 * stroke > max_width:
+        while len(value) > 1 and draw.textlength(value + "…", font=face, direction="rtl", language="ar") + 2 * stroke > max_width:
+            value = value[:-1]
+        value = value.rstrip() + "…"
+    layout = dict(font=face, anchor="mm", direction="rtl", language="ar")
+
+    def mask(dy: int = 0, width: int = 0) -> Image.Image:
+        layer = Image.new("L", image.size)
+        ImageDraw.Draw(layer).text((center_x, center_y + dy), value, fill=255, stroke_width=width,
+                                   stroke_fill=255, **layout)
+        return layer
+
+    outline = mask(round(size * 0.025), stroke)
+    glow = outline.filter(ImageFilter.GaussianBlur(size * 0.17)).point(lambda v: v * 2 // 5)
+    image.paste("#f5b301", (0, 0), glow)
+    image.paste("#2a1700", (0, 0), mask(round(size * 0.075), stroke))
+    image.paste("#2a1700", (0, 0), outline)
+
+    fill = mask()
+    left, top, right, bottom = fill.getbbox() or (0, 0, 1, 1)
+    # Same stops as CompetitionTitle.module.css, spread over the glyph height.
+    stops = [(0.0, (255, 246, 213)), (0.12, (255, 246, 213)), (0.40, (255, 215, 94)),
+             (0.61, (245, 179, 1)), (0.80, (184, 116, 0)), (1.0, (184, 116, 0))]
+    height = bottom - top
+    gradient = Image.new("RGB", (1, height))
+    for y in range(height):
+        t = y / max(1, height - 1)
+        for (a, ca), (b, cb) in zip(stops, stops[1:]):
+            if a <= t <= b:
+                k = (t - a) / (b - a) if b > a else 0
+                gradient.putpixel((0, y), tuple(round(ca[i] + (cb[i] - ca[i]) * k) for i in range(3)))
+                break
+    image.paste(gradient.resize((right - left, height)), (left, top), fill.crop((left, top, right, bottom)))
+
+
 def render_leaderboard_poster(*, title: str, week_end: date, latest_day: date, rows: list[dict],
                               names: str, tahfiz_id: int) -> bytes:
     """Full weekly standings list (live scoreboard export), as JPEG."""
@@ -369,7 +447,7 @@ def render_leaderboard_poster(*, title: str, week_end: date, latest_day: date, r
     column_width = 400
     row_height = 36
     group_gap = 16
-    header_height = 114
+    header_height = 160
     max_rows_per_column = 250
     columns = max(1, (len(rows) + max_rows_per_column - 1) // max_rows_per_column)
     rows_per_column = (len(rows) + columns - 1) // columns if rows else 1
@@ -389,9 +467,9 @@ def render_leaderboard_poster(*, title: str, week_end: date, latest_day: date, r
 
     image = Image.new("RGB", (width, height), "#0f172a")
     draw = ImageDraw.Draw(image)
-    label(draw, width // 2, 42, weekly_results_title(week_end=week_end, latest_day=latest_day), 26,
-          "#f8fafc", weight=900, max_width=width - 2 * margin)
-    label(draw, width // 2, 80, title, 18, "#67e8f9", weight=700, max_width=width - 2 * margin)
+    draw_gold_title(image, width // 2, 58, title, max_width=width - 2 * margin)
+    label(draw, width // 2, 124, weekly_results_title(week_end=week_end, latest_day=latest_day), 22,
+          "#f8fafc", weight=800, max_width=width - 2 * margin)
     if not rows:
         label(draw, width // 2, header_height + row_height // 2, "لم تُسجّل نقاط لهذا الأسبوع.", 18,
               "#f8fafc", weight=700, max_width=width - 2 * margin)
